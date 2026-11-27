@@ -100,6 +100,12 @@ Primary goal: speed. Every change must keep or improve load time and playback la
 - Protect shared state with `sync.RWMutex`.
 - Keep handlers in `internal/handlers`, Spotify code in `internal/spotify`.
 
+### Running the Server
+
+- Use `./server.ps1 [start|stop|restart|status|log]`. Do not run `go run` in the foreground.
+- After a change to Go code or templates, run `./server.ps1 restart`.
+- Open the app at `http://127.0.0.1:3000`, not `localhost`.
+
 ### Documents
 
 - Put specs, plans and analysis in `resources/`.
