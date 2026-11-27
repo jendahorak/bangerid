@@ -267,16 +267,7 @@ body {
     transform: translate(-50%, -50%);
 }
 
-.song-card.htmx-request {
-    cursor: wait;
-}
-
-.song-card.htmx-request .album-art {
-    filter: grayscale(0.5);
-    opacity: 0.6;
-}
-
-/* Loading state - similar visual to htmx-request */
+/* Loading state: from click until the SDK confirms playback ($_loadingTrack) */
 .song-card.is-loading {
     cursor: wait;
 }
@@ -287,7 +278,6 @@ body {
 }
 
 /* Disable the controls while loading to prevent double-clicks */
-.song-card.htmx-request .playback-controls,
 .song-card.is-loading .playback-controls {
     pointer-events: none;
     opacity: 0.5;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -98,7 +99,13 @@ func main() {
 
 	// Serve static files (CSS, JS) from /static/ directory
 	fs := http.FileServer(http.Dir("web/static"))
-	http.Handle("/static/", http.StripPrefix("/static/", fs))
+	// no-cache: the browser keeps the file but checks with the server each time
+	// (fast 304 if unchanged). Prevents running a stale app.js during development.
+	// ponytail: dev setting; Phase 5 replaces it with versioned names and immutable caching.
+	http.Handle("/static/", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		fs.ServeHTTP(w, r)
+	})))
 
 	// Home page - serves the main HTML template
 	http.HandleFunc("/", homeHandler)
@@ -235,23 +242,60 @@ func playHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	accessToken := r.Context().Value(handlers.AccessTokenKey).(string)
-	trackURI := r.URL.Query().Get("track_uri")
-	deviceID := r.PostFormValue("device_id")
 
-	if trackURI == "" || deviceID == "" {
-		slog.Warn("missing track_uri or device_id", "track_uri", trackURI, "device_id", deviceID)
-		http.Error(w, "Missing track_uri or device_id", http.StatusBadRequest)
+	// Datastar sends all non-underscore signals as JSON in the POST body.
+	// Only the fields declared here are decoded; the rest are ignored.
+	var signals struct {
+		DeviceID  string `json:"deviceId"`
+		PlayIndex int    `json:"playIndex"`
+	}
+	if err := datastar.ReadSignals(r, &signals); err != nil {
+		slog.Warn("invalid signals", slog.Any("error", err))
+		http.Error(w, "Invalid signals", http.StatusBadRequest)
 		return
 	}
 
-	slog.Info("starting playback", "track", trackURI, "device", deviceID)
+	// The client sends an index, the server owns the track list. Out of range
+	// (prev on first card, next on last card) is not an error: do nothing.
+	tracks := cachedTracks()
+	if signals.PlayIndex < 0 || signals.PlayIndex >= len(tracks) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	trackURI := tracks[signals.PlayIndex].ID
 
-	if err := spotifyClient.PlayTrack(accessToken, deviceID, trackURI); err != nil {
+	if signals.DeviceID == "" {
+		slog.Warn("player not ready, no device id", "track", trackURI)
+		playFailed(datastar.NewSSE(w, r), fmt.Errorf("player not ready"))
+		return
+	}
+
+	slog.Info("starting playback", "track", trackURI, "device", signals.DeviceID)
+
+	// Send the loading state BEFORE the Spotify call. Prev/next do not know the
+	// neighbor URI in the template, so the server sets it for all play actions.
+	// The SDK player_state_changed event clears it when playback starts.
+	sse := datastar.NewSSE(w, r)
+	if err := sse.MarshalAndPatchSignals(map[string]string{"_loadingTrack": trackURI}); err != nil {
+		slog.Error("sse patch error", slog.Any("error", err))
+		return
+	}
+
+	if err := spotifyClient.PlayTrack(accessToken, signals.DeviceID, trackURI); err != nil {
 		slog.Error("playback failed", slog.Any("error", err))
-		http.Error(w, "Failed to start playback", http.StatusInternalServerError)
+		playFailed(sse, err)
 		return
 	}
+}
 
-	// Return 204 No Content so HTMX does nothing (no swap)
-	w.WriteHeader(http.StatusNoContent)
+// playFailed clears the loading state in the browser and logs the error to the
+// browser console. Without this, the card would stay in the loading state.
+func playFailed(sse *datastar.ServerSentEventGenerator, playErr error) {
+	if err := sse.MarshalAndPatchSignals(map[string]string{"_loadingTrack": ""}); err != nil {
+		slog.Error("sse patch error", slog.Any("error", err))
+		return
+	}
+	if err := sse.ConsoleError(playErr); err != nil {
+		slog.Error("sse console error", slog.Any("error", err))
+	}
 }

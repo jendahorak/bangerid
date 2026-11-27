@@ -1,17 +1,18 @@
 <!-- Root element has the same id as the placeholder in index.html, so Datastar morphs it in place. -->
-<!-- TEMPORARY until migration Step 5: HTMX does not see elements that Datastar inserts,
-     so tell it to process the card hx-* attributes. Remove with HTMX. -->
-<div id="songs-grid" class="full-grid" data-init="htmx.process(el)">
+<div id="songs-grid" class="full-grid">
 <div class="songs-grid">
     {{ range $index, $track := . }}
+    <!-- html/template escaping:
+         data-on:* is a JS context (data- prefix removed, "on..." remains), so {{ .ID }}
+         is written WITHOUT quotes: the template outputs a quoted, escaped JS string.
+         data-class:* is a plain attribute, so the value needs quotes in the expression.
+         UI state comes only from signals. The SDK bridge in app.js sets $currentTrack
+         and $isPaused. /play sets $_loadingTrack. -->
     <div
         class="song-card"
-        data-track-id="{{ $track.ID }}"
-        data-index="{{ $index }}"
-        hx-post="/play?track_uri={{ .ID }}"
-        hx-vals='js:{"device_id": window.spotifyDeviceId}'
-        hx-swap="none"
-        hx-trigger="click[target.matches('.album-art, .song-card')]"
+        data-class:is-playing="$currentTrack == '{{ $track.ID }}'"
+        data-class:is-loading="$_loadingTrack == '{{ $track.ID }}'"
+        data-on:click="$playIndex = {{ $index }}; $_loadingTrack = {{ $track.ID }}; @post('/play')"
     >
         <img
             src="{{ $track.AlbumImage }}"
@@ -20,10 +21,25 @@
             class="album-art"
         />
 
+        <!-- __stop: the click does not reach the card, so it does not also play this card.
+             /play ignores an index out of range (prev on first card, next on last card). -->
         <div class="playback-controls">
-            <button class="control-btn prev-btn" aria-label="Previous"></button>
-            <button class="control-btn pause-btn" aria-label="Pause"></button>
-            <button class="control-btn next-btn" aria-label="Next"></button>
+            <button
+                class="control-btn prev-btn"
+                aria-label="Previous"
+                data-on:click__stop="$playIndex = {{ $index }} - 1; @post('/play')"
+            ></button>
+            <button
+                class="control-btn pause-btn"
+                aria-label="Pause"
+                data-class:is-paused="$isPaused && $currentTrack == '{{ $track.ID }}'"
+                data-on:click__stop="window.spotifyPlayer?.togglePlay()"
+            ></button>
+            <button
+                class="control-btn next-btn"
+                aria-label="Next"
+                data-on:click__stop="$playIndex = {{ $index }} + 1; @post('/play')"
+            ></button>
         </div>
     </div>
     {{ end }}

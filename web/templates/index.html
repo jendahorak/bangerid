@@ -5,7 +5,6 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Bangerid - Spotify Liked Songs</title>
         <link rel="stylesheet" href="/static/css/style.css" />
-        <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.8/dist/htmx.min.js"></script>
         <script type="module" src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js"></script>
         <script src="https://sdk.scdn.co/spotify-player.js"></script>
         <script>
@@ -13,8 +12,19 @@
         </script>
     </head>
 
-    <body>
-        <header class="site-header">
+    <!-- Signals: shared reactive state. All except _ signals are sent with each request.
+         deviceId      Spotify SDK device, sent to /play
+         playIndex     index of the track to play, the server maps it to a URI
+         currentTrack  stable URI of the playing track (from the SDK)
+         isPaused      SDK pause state
+         _loadingTrack local only: URI of a clicked track until the SDK confirms
+         app.js dispatches player-ready and player-state window events. The listeners
+         below copy their data into signals. The SDK code does not need to know Datastar. -->
+    <body
+        data-signals="{deviceId: '', playIndex: -1, currentTrack: '', isPaused: true, _loadingTrack: ''}"
+        data-on:player-ready__window="$deviceId = evt.detail.deviceId"
+        data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_loadingTrack = ''"
+    >        <header class="site-header">
             <div class="header-content">
                 <h1 class="site-title">Bangrid</h1>
                 <nav class="header-nav">
