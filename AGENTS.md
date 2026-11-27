@@ -61,3 +61,46 @@ That's a great question. Let's start by looking at the code.
 // Here is the code for an image proxy...
 func imageProxyHandler(...) { ... }
 ```
+
+## Project Rules
+
+Primary goal: speed. Every change must keep or improve load time and playback latency. The plan is in `resources/performance_roadmap.md`.
+
+### Architecture
+
+- The server owns state and renders HTML. The browser shows it.
+- Use Go standard library first (`net/http`, `html/template`, `log/slog`). Add a dependency only when the standard library cannot do the job.
+- No frontend build step. No npm. No SPA framework.
+- JavaScript is only for the Spotify Web Playback SDK. Its job is to write SDK events into Datastar signals.
+
+### Datastar
+
+- Use only the syntax in `resources/datastar_v1.0.5_docs.md`. Do not use remembered Datastar syntax. It is often from old pre-v1 releases.
+- Versions are pinned: client `datastar@v1.0.5`, Go SDK `github.com/starfederation/datastar-go v1.2.2`. Do not change versions without a request.
+- Server responses for interaction use SSE (`datastar.NewSSE`). Client input comes from `datastar.ReadSignals`.
+- Use `data-class`, `data-show` and `data-on:*` for UI state. Do not change the DOM by hand in JavaScript.
+
+### Track Identity
+
+- A track is identified by its stable URI: `linked_from.uri` if present, else `uri`. Use this value everywhere (server, templates, signals, SDK comparisons).
+
+### Performance
+
+- Parse templates once at startup. Never per request.
+- Reuse one `http.Client` for Spotify calls.
+- Do not call the Spotify API when a fresh cache exists.
+- Images: smallest size (64x64), `loading="lazy"`, fixed width and height.
+- Static and proxied files: long `Cache-Control` with `immutable`.
+- Measure before and after a performance change. Record results in the roadmap.
+
+### Go Style
+
+- Handle every error. Wrap with `fmt.Errorf("...: %w", err)`.
+- Log with `log/slog` and key-value fields. Do not use `log` or `fmt.Printf` for logs.
+- Protect shared state with `sync.RWMutex`.
+- Keep handlers in `internal/handlers`, Spotify code in `internal/spotify`.
+
+### Documents
+
+- Put specs, plans and analysis in `resources/`.
+
