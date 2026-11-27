@@ -17,6 +17,11 @@ import (
 var (
 	oauthConfig *oauth2.Config
 	tracksCache []spotifyClient.Track // Simple global cache for single user
+
+	// Parsed once at startup. Parsing per request reads and parses the files each time.
+	// template.Must stops the server at startup if a template is broken.
+	indexTemplate = template.Must(template.ParseFiles("web/templates/index.html"))
+	gridTemplate  = template.Must(template.ParseFiles("web/templates/grid.html"))
 )
 
 // loggingMiddleware wraps an HTTP handler and logs each request
@@ -130,13 +135,6 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 		token = cookie.Value
 	}
 
-	tmpl, err := template.ParseFiles("web/templates/index.html")
-	if err != nil {
-		slog.Error("template parse error", slog.Any("error", err))
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
 	data := struct {
 		LoggedIn bool
 		Token    string
@@ -145,7 +143,7 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 		Token:    token,
 	}
 
-	if err := tmpl.Execute(w, data); err != nil {
+	if err := indexTemplate.Execute(w, data); err != nil {
 		slog.Error("template execute error", slog.Any("error", err))
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
@@ -171,14 +169,7 @@ func gridHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Render the grid template
-	tmpl, err := template.ParseFiles("web/templates/grid.html")
-	if err != nil {
-		slog.Error("template parse error", slog.Any("error", err))
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-
-	if err := tmpl.Execute(w, tracksCache); err != nil {
+	if err := gridTemplate.Execute(w, tracksCache); err != nil {
 		slog.Error("template execute error", slog.Any("error", err))
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
