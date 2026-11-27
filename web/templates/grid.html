@@ -1,3 +1,7 @@
+<!-- Root element has the same id as the placeholder in index.html, so Datastar morphs it in place. -->
+<!-- TEMPORARY until migration Step 5: HTMX does not see elements that Datastar inserts,
+     so tell it to process the card hx-* attributes. Remove with HTMX. -->
+<div id="songs-grid" class="full-grid" data-init="htmx.process(el)">
 <div class="songs-grid">
     {{ range $index, $track := . }}
     <div
@@ -23,4 +27,5 @@
         </div>
     </div>
     {{ end }}
+</div>
 </div>

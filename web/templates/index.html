@@ -31,13 +31,14 @@
 
         <main class="main-content">
             {{ if .LoggedIn }}
+            <!-- data-init runs @get('/grid') once when Datastar sees this element.
+                 The SSE response replaces this element (same id), including the loading text. -->
             <div
                 id="songs-grid"
-                hx-get="/grid"
-                hx-trigger="load"
                 class="full-grid"
+                data-init="@get('/grid')"
             >
-                <div class="htmx-indicator">Loading Tracks...</div>
+                <div class="grid-status">Loading Tracks...</div>
             </div>
             {{ end }}
         </main>

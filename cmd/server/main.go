@@ -1,22 +1,28 @@
 package main
 
 import (
+	"bytes"
 	"html/template"
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/jendahorak/bangerid/internal/handlers"
 	spotifyClient "github.com/jendahorak/bangerid/internal/spotify"
 	"github.com/joho/godotenv"
+	"github.com/starfederation/datastar-go/datastar"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/spotify"
 )
 
 var (
 	oauthConfig *oauth2.Config
-	tracksCache []spotifyClient.Track // Simple global cache for single user
+	// Simple global cache for single user. Each request runs in its own goroutine,
+	// so access goes through cacheMu. RWMutex: many readers at once, one writer.
+	cacheMu     sync.RWMutex
+	tracksCache []spotifyClient.Track
 
 	// Parsed once at startup. Parsing per request reads and parses the files each time.
 	// template.Must stops the server at startup if a template is broken.
@@ -54,6 +60,19 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.statusCode = code
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+// Flush passes flushes through. SSE must flush each event, or the browser
+// gets nothing until the handler returns.
+func (rw *responseWriter) Flush() {
+	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the original ResponseWriter.
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
 }
 
 func main() {
@@ -150,29 +169,61 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// gridHandler renders the track grid as HTML
+// cachedTracks returns the cached tracks. The slice is never changed in place,
+// only replaced, so callers can read it after the lock is released.
+func cachedTracks() []spotifyClient.Track {
+	cacheMu.RLock()
+	defer cacheMu.RUnlock()
+	return tracksCache
+}
+
+// setCachedTracks replaces the cached tracks.
+func setCachedTracks(tracks []spotifyClient.Track) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	tracksCache = tracks
+}
+
+// gridErrorHTML replaces the grid when loading fails. Same id, so Datastar morphs it in place.
+const gridErrorHTML = `<div id="songs-grid" class="full-grid"><div class="grid-status">Failed to load tracks</div></div>`
+
+// gridHandler sends the track grid as a Datastar SSE patch.
+// The client calls it with data-init="@get('/grid')" on #songs-grid.
 func gridHandler(w http.ResponseWriter, r *http.Request) {
+	tracks := cachedTracks()
+
 	// If cache is empty, fetch tracks
-	if len(tracksCache) == 0 {
+	if len(tracks) == 0 {
 		accessToken := r.Context().Value(handlers.AccessTokenKey).(string)
 
 		slog.Info("cache empty, fetching tracks from Spotify")
-		tracks, err := spotifyClient.FetchLikedTracks(accessToken)
+		fetched, err := spotifyClient.FetchLikedTracks(accessToken)
 		if err != nil {
 			slog.Error("failed to fetch tracks", slog.Any("error", err))
-			http.Error(w, "Failed to load tracks", http.StatusInternalServerError)
+			// An HTTP error status shows nothing in the page. Send a visible message instead.
+			if err := datastar.NewSSE(w, r).PatchElements(gridErrorHTML); err != nil {
+				slog.Error("sse patch error", slog.Any("error", err))
+			}
 			return
 		}
 
-		tracksCache = tracks
-		slog.Info("cached tracks", slog.Int("count", len(tracksCache)))
+		setCachedTracks(fetched)
+		tracks = fetched
+		slog.Info("cached tracks", slog.Int("count", len(tracks)))
 	}
 
-	// Render the grid template
-	if err := gridTemplate.Execute(w, tracksCache); err != nil {
+	// Render into a buffer first. A template error then cannot leave half a grid in the stream.
+	var buf bytes.Buffer
+	if err := gridTemplate.Execute(&buf, tracks); err != nil {
 		slog.Error("template execute error", slog.Any("error", err))
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
+	}
+
+	// Default patch mode is outer morph: Datastar finds the element with the same id
+	// (#songs-grid) and morphs the new HTML into it.
+	if err := datastar.NewSSE(w, r).PatchElements(buf.String()); err != nil {
+		slog.Error("sse patch error", slog.Any("error", err))
 	}
 }
 

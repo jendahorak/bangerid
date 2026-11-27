@@ -3,15 +3,30 @@ package handlers
 import (
 	"context"
 	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/starfederation/datastar-go/datastar"
 	"golang.org/x/oauth2"
 )
 
 type contextKey string
 
 const AccessTokenKey contextKey = "access_token"
+
+// redirectToLogin sends the user to /login.
+// A Datastar request is a fetch: it follows an HTTP redirect without changing the page.
+// So for Datastar requests, send an SSE event that makes the browser navigate.
+func redirectToLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Datastar-Request") == "true" {
+		if err := datastar.NewSSE(w, r).Redirect("/login"); err != nil {
+			slog.Error("sse redirect error", slog.Any("error", err))
+		}
+		return
+	}
+	http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+}
 
 // RequireAuth is a middleware that ensures the user has a valid access token.
 // If the token is expired but a refresh token exists, it automatically refreshes.
@@ -24,7 +39,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 			if err != nil {
 				// No access token - redirect to login
 				log.Println("No access token found, redirecting to login")
-				http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+				redirectToLogin(w, r)
 				return
 			}
 
@@ -48,7 +63,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 				if err != nil {
 					// No refresh token - redirect to login
 					log.Println("Token expired and no refresh token, redirecting to login")
-					http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+					redirectToLogin(w, r)
 					return
 				}
 
@@ -62,7 +77,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 				newToken, err := tokenSource.Token()
 				if err != nil {
 					log.Printf("Failed to refresh token: %v", err)
-					http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+					redirectToLogin(w, r)
 					return
 				}
 
