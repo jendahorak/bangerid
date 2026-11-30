@@ -158,11 +158,17 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := struct {
-		LoggedIn bool
-		Token    string
+		LoggedIn       bool
+		Token          string
+		Sort           string // initial $sort signal: the order the user chose last time
+		ShowUnplayable bool   // initial $showUnplayable signal
+		DimUnplayable  bool   // initial $_dimUnplayable signal
 	}{
-		LoggedIn: loggedIn,
-		Token:    token,
+		LoggedIn:       loggedIn,
+		Token:          token,
+		Sort:           handlers.SortFromCookie(r),
+		ShowUnplayable: handlers.ShowUnplayableFromCookie(r),
+		DimUnplayable:  handlers.DimUnplayableFromCookie(r),
 	}
 
 	if err := indexTemplate.Execute(w, data); err != nil {

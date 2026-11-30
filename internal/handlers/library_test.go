@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jendahorak/bangerid/internal/covercolors"
 	"github.com/jendahorak/bangerid/internal/spotify"
@@ -113,11 +114,11 @@ func TestGridColdStreamThenStoreThenRefresh(t *testing.T) {
 	if events != 19 || appends != 18 {
 		t.Fatalf("cold: %d patch events, %d appends; want 19, 18", events, appends)
 	}
-	if strings.Index(body, `data-index="0"`) > strings.Index(body, "data: mode append") {
+	if strings.Index(body, `id="spotify:track:0"`) > strings.Index(body, "data: mode append") {
 		t.Fatal("cold: first event is not the grid with card 0")
 	}
-	if !strings.Contains(body, `data-index="900"`) || strings.Count(body, `class="song-card"`) != 901 {
-		t.Fatal("cold: missing cards or wrong global index")
+	if !strings.Contains(body, `id="spotify:track:900"`) || strings.Count(body, `class="song-card"`) != 901 {
+		t.Fatal("cold: missing cards")
 	}
 	coldPages := atomic.LoadInt32(&fullPages)
 
@@ -133,7 +134,7 @@ func TestGridColdStreamThenStoreThenRefresh(t *testing.T) {
 	// 3. Library changed (one song added): stored grid first, then the new grid.
 	atomic.StoreInt32(&total, 902)
 	body = requestGrid(t, lib, "").Body.String()
-	if n := strings.Count(body, "event: datastar-patch-elements"); n != 2 || !strings.Contains(body, `data-index="901"`) {
+	if n := strings.Count(body, "event: datastar-patch-elements"); n != 2 || !strings.Contains(body, `id="spotify:track:901"`) {
 		t.Fatalf("changed: %d patch events or missing new card", n)
 	}
 
@@ -144,4 +145,28 @@ func TestGridColdStreamThenStoreThenRefresh(t *testing.T) {
 		t.Fatalf("Content-Encoding %q, want gzip", enc)
 	}
 	t.Logf("warm grid stream: %d bytes plain, %d bytes gzip", plain, gz.Body.Len())
+}
+
+func TestGridRefetchesOldSchemaOnce(t *testing.T) {
+	total, fullPages := int32(60), int32(0)
+	srv := fakeSpotify(&total, &fullPages)
+	defer srv.Close()
+	spotify.APIBaseURL = srv.URL
+	lib := newTestLibrary(t, covercolors.New(filepath.Join(t.TempDir(), "colors.json")))
+
+	// Stored before the availability fields existed: Schema 0, same version as Spotify.
+	stored := &trackstore.Library{UserID: "user_1", Version: spotify.Version{Total: 60, NewestAddedAt: "added-60"}, FetchedAt: time.Now(), Tracks: []spotify.Track{{ID: "spotify:track:0"}}}
+	if err := lib.Store.Put(stored); err != nil {
+		t.Fatal(err)
+	}
+
+	body := requestGrid(t, lib, "").Body.String()
+	if n := strings.Count(body, "event: datastar-patch-elements"); n != 2 || atomic.LoadInt32(&fullPages) == 0 {
+		t.Fatalf("old schema: %d grid patches, %d full pages; want 2 patches and a full fetch", n, fullPages)
+	}
+	pages := atomic.LoadInt32(&fullPages)
+	requestGrid(t, lib, "")
+	if atomic.LoadInt32(&fullPages) != pages {
+		t.Fatal("second load fetched again: the new library must have the current schema")
+	}
 }

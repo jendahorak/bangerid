@@ -23,34 +23,40 @@
 
     <!-- Signals: shared reactive state. All except _ signals are sent with each request.
          deviceId      Spotify SDK device, sent to /play
-         playIndex     index of the track to play, the server maps it to a URI
+         playTrack     ID of the track to play; the server checks it is in the library
+         sort          grid order (added, artist, name, color); the server keeps it in a cookie
+         showUnplayable show tracks that are not available in the user's country (default off)
          currentTrack  stable URI of the playing track (from the SDK)
          isPaused      SDK pause state
          _loadingTrack local only: URI of a clicked track until the SDK confirms
          _expanded     local only: the now-playing panel is open
          _cover        local only: 300 px cover of the playing track (from the SDK)
-         _layout       local only: changes on window resize, so the grid effect places
-                       the overlays again
+         _menu         local only: the menu is open
+         _dimUnplayable local only: unavailable covers are grey and dim (default on);
+                       kept in the grid_dim_unplayable cookie, read by the server on page load
+         _layout       local only: changes on window resize and after each grid patch,
+                       so the grid effect places the overlays again
          app.js dispatches player-ready and player-state window events. The listeners
          below copy their data into signals. The SDK code does not need to know Datastar.
 
-         Keyboard: Space = pause, Left / Right = previous / next, Esc = close panel.
-         Ignored while typing in a field. Space on a focused button already clicks it. -->
+         Keyboard: Space = pause, Left / Right = previous / next, M = menu,
+         Esc = close the menu, then the panel. The keys click the quadrant buttons,
+         so the play logic exists in one place. Ignored in form fields. -->
     <body
-        data-signals="{deviceId: '', playIndex: -1, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: ''}"
+        data-signals="{deviceId: '', playTrack: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}}"
         data-on:player-ready__window="$deviceId = evt.detail.deviceId"
         data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''"
+        data-class:no-dim-unplayable="!$_dimUnplayable"
         data-on:resize__window__debounce.100ms="$_layout++"
         data-on:keydown__window="
             return (() => {
-                if (evt.target.closest?.('input, textarea, button')) return;
-                if (evt.key === 'Escape') { $_expanded = false; return; }
-                if (evt.key === ' ') { evt.preventDefault(); window.spotifyPlayer?.togglePlay(); return; }
-                const i = +(document.getElementById($currentTrack)?.dataset.index ?? -1);
-                const step = evt.key === 'ArrowRight' ? 1 : evt.key === 'ArrowLeft' ? -1 : 0;
-                if (i < 0 || !step) return;
-                $playIndex = i + step;
-                @post('/play');
+                if (evt.target.closest?.('input, textarea, select, button')) return;
+                if (evt.key === 'Escape') { if ($_menu) $_menu = false; else $_expanded = false; return; }
+                if (evt.key === 'm' || evt.key === 'M') { $_menu = !$_menu; return; }
+                const action = { ' ': 'pause', ArrowLeft: 'prev', ArrowRight: 'next' }[evt.key];
+                if (!action) return;
+                evt.preventDefault();
+                document.querySelector('#np-quad [data-action=' + action + ']')?.click();
             })()
         "
     >
@@ -63,34 +69,38 @@
             <symbol id="icon-next" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5v14a1 1 0 0 0 1.504 .864l12 -7a1 1 0 0 0 0 -1.728l-12 -7a1 1 0 0 0 -1.504 .864z" /><path d="M20 4a1 1 0 0 1 .993 .883l.007 .117v14a1 1 0 0 1 -1.993 .117l-.007 -.117v-14a1 1 0 0 1 1 -1z" /></symbol>
             <symbol id="icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4l4 0l0 4" /><path d="M14 10l6 -6" /><path d="M8 20l-4 0l0 -4" /><path d="M4 20l6 -6" /><path d="M16 20l4 0l0 -4" /><path d="M14 14l6 6" /><path d="M8 4l-4 0l0 4" /><path d="M4 4l6 6" /></symbol>
             <symbol id="icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l4 0l0 -4" /><path d="M3 3l6 6" /><path d="M5 15l4 0l0 4" /><path d="M3 21l6 -6" /><path d="M19 9l-4 0l0 -4" /><path d="M15 9l6 -6" /><path d="M19 15l-4 0l0 4" /><path d="M15 15l6 6" /></symbol>
-        </svg>        <header class="site-header">
-            <div class="header-content">
-                <h1 class="site-title">Bangrid</h1>
-                <nav class="header-nav">
-                    {{ if .LoggedIn }}
-                    <button onclick="location.href = '/logout'" class="nav-btn">
-                        Logout
-                    </button>
-                    {{ else }}
-                    <a href="/login" class="nav-btn">Login with Spotify</a>
-                    {{ end }}
-                </nav>
+            <symbol id="icon-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l16 0" /><path d="M4 12l16 0" /><path d="M4 18l16 0" /></symbol>
+        </svg>
+
+        <!-- Logo on the canvas behind the grid. The tiles load on top and cover it. -->
+        <div class="backdrop-logo" aria-hidden="true">Bangrid</div>
+
+        {{ if .LoggedIn }}
+        <!-- The only chrome: a small menu button in the top right corner. M opens it too. -->
+        <nav class="menu" data-on:click__outside="$_menu = false">
+            <button class="menu-toggle" aria-label="Menu" data-on:click="$_menu = !$_menu" data-attr:aria-expanded="$_menu ? 'true' : 'false'"><svg><use href="#icon-menu" /></svg></button>
+            <div class="menu-panel" data-show="$_menu" style="display: none">
+                <div class="menu-label">Sort</div>
+                <button class="menu-item" data-class:is-active="$sort === 'added'" data-on:click="$sort = 'added'; @get('/grid')">Recently added</button>
+                <button class="menu-item" data-class:is-active="$sort === 'artist'" data-on:click="$sort = 'artist'; @get('/grid')">Artist</button>
+                <button class="menu-item" data-class:is-active="$sort === 'name'" data-on:click="$sort = 'name'; @get('/grid')">Title</button>
+                <button class="menu-item" data-class:is-active="$sort === 'color'" data-on:click="$sort = 'color'; @get('/grid')">Color</button>
+                <div class="menu-label menu-section">Show</div>
+                <button class="menu-item" data-class:is-active="$showUnplayable" data-on:click="$showUnplayable = !$showUnplayable; @get('/grid')">Unavailable tracks</button>
+                <!-- Sub-option of "Unavailable tracks": shown only while that is on. -->
+                <button class="menu-item menu-subitem" data-show="$showUnplayable" style="display: none" data-class:is-active="$_dimUnplayable" data-on:click="$_dimUnplayable = !$_dimUnplayable; document.cookie = 'grid_dim_unplayable=' + ($_dimUnplayable ? '1' : '0') + '; path=/; max-age=31536000; samesite=lax'">Dim</button>
+                <a class="menu-item menu-logout" href="/logout">Log out</a>
             </div>
-        </header>
+        </nav>
 
         <main class="main-content">
-            {{ if .LoggedIn }}
             <!-- data-init runs @get('/grid') once when Datastar sees this element.
-                 The SSE response replaces this element (same id), including the loading text. -->
-            <div
-                id="songs-grid"
-                class="full-grid"
-                data-init="@get('/grid')"
-            >
-                <div class="grid-status">Loading Tracks...</div>
-            </div>
-            {{ end }}
+                 The SSE response replaces this element (same id). -->
+            <div id="songs-grid" class="full-grid" data-init="@get('/grid')"></div>
         </main>
+        {{ else }}
+        <a class="login-link" href="/login">Log in with Spotify</a>
+        {{ end }}
 
         <script src="/static/js/app.js"></script>
     </body>

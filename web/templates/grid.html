@@ -2,33 +2,35 @@
   Two templates in this file:
     grid.html  the full grid. Outer morph into #songs-grid (same id as the placeholder).
     cards      only cards. Appended to #songs-cards while later pages still load.
-  Data for both: {Start int, Tracks []Track}. Start is the index of the first
-  track, so data-index stays global when pages arrive in batches.
+  Data for both: {Tracks []Track}.
 
   Constant number of bindings (roadmap Phase 2.1): the cards are static HTML with
-  no buttons. The controls exist once, in two overlays that the effect places over
-  the playing card:
-    #np-quad   64x64 over the playing card, visible on hover: 4 buttons of 32 px
-    #np-panel  192x192 now-playing panel, open while $_expanded
+  no buttons. The controls exist once:
+    #np-quad   64x64 absolute overlay over the playing card, visible on hover:
+               4 buttons of 32 px. Hidden while the panel is open.
+    #np-panel  192x192 now-playing panel, a layer above the grid while $_expanded:
+               centered on the playing card, clamped at the edges. No tile moves.
 
   data-on:click: event delegation for cards and both overlays.
-    data-action=pause    -> toggle the SDK player
-    data-action=expand   -> open / close the panel
-    data-action=prev/next-> current track index -/+ 1, then POST /play
-    card without action  -> play that card
-    /play ignores an index out of range (prev on first card, next on last card).
+    data-action=pause      -> toggle the SDK player
+    data-action=expand     -> open / close the panel
+    data-action=prev/next  -> the previous / next playable card in DOM order (= display
+                              order, so it follows the sort). Nothing at the ends.
+    unplayable card        -> nothing (shown only when $showUnplayable is on)
+    card without action    -> play that card
+    The client sends the track id ($playTrack); the server checks it is in the library.
 
-  data-effect: runs when $currentTrack, $isPaused, $_loadingTrack, $_expanded, $_cover or
-  $_layout changes. Statement 1 reads all of them, so the effect always depends on
+  data-effect: runs when $currentTrack, $isPaused, $_loadingTrack, $_expanded, $_cover
+  or $_layout changes. Statement 1 reads all of them, so the effect always depends on
   all of them (a signal read only after ?. or an early return is not tracked).
-  Then: move the state classes to the old/new card, and place the overlays.
-  O(1) per change, not O(cards).
+  The server sets $_layout after each full grid patch, so the effect runs again on
+  the new DOM. O(1) per change, not O(cards).
 */}}
-{{ define "cards" }}{{ range $i, $t := .Tracks }}
-<div class="song-card" id="{{ $t.ID }}" data-index="{{ add $.Start $i }}" title="{{ $t.Name }}&#10;{{ $t.Artist }}">
+{{ define "cards" }}{{ range .Tracks }}
+<div class="song-card{{ if .Unplayable }} is-unplayable{{ end }}" id="{{ .ID }}" title="{{ .Name }}&#10;{{ .Artist }}{{ if .Unplayable }}&#10;Not available ({{ .Restriction }}){{ end }}">
     {{/* Image straight from the Spotify CDN. The background is the average cover
          color (computed on the server), visible until the image paints. */}}
-    <img src="{{ $t.AlbumImage }}" alt="{{ $t.Name }}" width="64" height="64" loading="lazy" class="album-art"{{ with covercolor $t.AlbumImage }} style="background-color: {{ . }}"{{ end }} />
+    <img src="{{ .AlbumImage }}" alt="{{ .Name }}" width="64" height="64" loading="lazy" class="album-art"{{ with covercolor .AlbumImage }} style="background-color: {{ . }}"{{ end }} />
 </div>
 {{ end }}{{ end }}
 <div
@@ -39,10 +41,17 @@
             const a = evt.target.closest('[data-action]')?.dataset.action;
             if (a === 'pause') return window.spotifyPlayer?.togglePlay();
             if (a === 'expand') { $_expanded = !$_expanded; return; }
-            const card = evt.target.closest('.song-card');
-            const base = a ? +(document.getElementById($currentTrack)?.dataset.index ?? -1) : card ? +card.dataset.index : -1;
-            if (base < 0) return;
-            $playIndex = base + (a === 'next' ? 1 : a === 'prev' ? -1 : 0);
+            let target = null;
+            if (a === 'next' || a === 'prev') {
+                target = document.getElementById($currentTrack);
+                do {
+                    target = a === 'next' ? target?.nextElementSibling : target?.previousElementSibling;
+                } while (target && (!target.classList.contains('song-card') || target.classList.contains('is-unplayable')));
+            } else {
+                target = evt.target.closest('.song-card');
+            }
+            if (!target || target.classList.contains('is-unplayable')) return;
+            $playTrack = target.id;
             @post('/play');
         })()
     "
@@ -52,9 +61,10 @@
             const card = document.getElementById(cur);
             const quad = document.getElementById('np-quad');
             const panel = document.getElementById('np-panel');
-            // Read the position BEFORE any class change: a read after a change forces
-            // the browser to lay out the whole grid again (about 5 ms for 900 cards).
-            const x = card ? card.offsetLeft : 0, y = card ? card.offsetTop : 0;
+            // Read the position and size BEFORE any class change: a read after a change
+            // forces the browser to lay out the whole grid again. Tiles stretch to fill
+            // the width, so the size is read, not assumed (about 64 to 70 px).
+            const x = card ? card.offsetLeft : 0, y = card ? card.offsetTop : 0, w = card ? card.offsetWidth : 64;
 
             el.querySelectorAll('.is-playing, .is-loading').forEach(e => e.classList.remove('is-playing', 'is-loading'));
             document.getElementById(loading)?.classList.add('is-loading');
@@ -62,19 +72,23 @@
             if (!card) { quad.hidden = true; panel.hidden = true; return; }
             card.classList.add('is-playing');
 
-            quad.style.transform = 'translate(' + x + 'px, ' + y + 'px)';
-            quad.hidden = false;
-
-            panel.hidden = !expanded;
-            if (!expanded) return;
-            const size = 192;
-            const px = Math.max(0, Math.min(x - 64, el.clientWidth - size));
-            const py = Math.max(0, y - 64);
-            panel.style.transform = 'translate(' + px + 'px, ' + py + 'px)';
+            if (!expanded) {
+                panel.hidden = true;
+                quad.style.transform = 'translate(' + x + 'px, ' + y + 'px)';
+                quad.style.width = quad.style.height = w + 'px';
+                quad.hidden = false;
+                return;
+            }
+            // Panel above the grid: 3x3 tiles, centered on the card, clamped at the edges.
+            quad.hidden = true;
+            const size = 3 * w;
+            const px = Math.max(0, Math.min(x - w, el.clientWidth - size)), py = Math.max(0, y - w);
+            panel.style.translate = px + 'px ' + py + 'px';
+            panel.style.width = panel.style.height = size + 'px';
+            panel.hidden = false;
             const [name, artist] = (card.title || '').split('\n');
             panel.querySelector('.np-name').textContent = name || '';
             panel.querySelector('.np-artist').textContent = artist || '';
-            // 300 px cover from the SDK; the card's 64 px image until it is known.
             const src = cover || card.querySelector('img').src;
             const img = panel.querySelector('img');
             if (img.getAttribute('src') !== src) img.src = src;
@@ -83,16 +97,18 @@
 >
 <div class="songs-grid" id="songs-cards">{{ template "cards" . }}</div>
 
-{{/* Quadrant over the playing card. Shown on hover by CSS. */}}
-<div id="np-quad" class="np-quad" hidden>
-    <button class="np-btn" data-action="prev" aria-label="Previous"><svg><use href="#icon-prev" /></svg></button>
+{{/* Quadrant over the playing card, shown on hover by CSS: pause | expand / prev | next.
+     data-ignore-morph on both overlays: a full grid patch (sort, refresh) does not
+     reset them, so an open panel stays open; the effect then moves them. */}}
+<div id="np-quad" class="np-quad" hidden data-ignore-morph>
     <button class="np-btn np-pause" data-action="pause" aria-label="Pause or play"><svg class="i-pause"><use href="#icon-pause" /></svg><svg class="i-play"><use href="#icon-play" /></svg></button>
-    <button class="np-btn" data-action="next" aria-label="Next"><svg><use href="#icon-next" /></svg></button>
     <button class="np-btn" data-action="expand" aria-label="Expand"><svg><use href="#icon-expand" /></svg></button>
+    <button class="np-btn" data-action="prev" aria-label="Previous"><svg><use href="#icon-prev" /></svg></button>
+    <button class="np-btn" data-action="next" aria-label="Next"><svg><use href="#icon-next" /></svg></button>
 </div>
 
 {{/* Now-playing panel. The 300 px cover comes from the SDK ($_cover), loaded only when the panel opens. */}}
-<div id="np-panel" class="np-panel" hidden>
+<div id="np-panel" class="np-panel" hidden data-ignore-morph>
     <img alt="" width="192" height="192" />
     <button class="np-btn np-collapse" data-action="expand" aria-label="Collapse"><svg><use href="#icon-collapse" /></svg></button>
     <div class="np-info">

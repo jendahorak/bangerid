@@ -84,3 +84,26 @@ func TestFetchLikedTracksOrderAndConcurrency(t *testing.T) {
 		t.Fatalf("max parallel requests %d, want 2..%d", maxInFlight, fetchConcurrency)
 	}
 }
+
+func TestToTracksAvailability(t *testing.T) {
+	var page SavedTracksResponse
+	raw := `{"items":[
+		{"track":{"uri":"spotify:track:ok","is_playable":true,"album":{"images":[{"url":"x","width":64,"height":64}]}}},
+		{"track":{"uri":"spotify:track:blocked","is_playable":false,"restrictions":{"reason":"market"},"album":{"images":[{"url":"x","width":64,"height":64}]}}},
+		{"track":{"uri":"spotify:track:noreason","is_playable":false,"album":{"images":[{"url":"x","width":64,"height":64}]}}},
+		{"track":{"uri":"spotify:track:unknown","album":{"images":[{"url":"x","width":64,"height":64}]}}}
+	]}`
+	if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		t.Fatal(err)
+	}
+	got := toTracks(&page)
+	want := []struct {
+		unplayable  bool
+		restriction string
+	}{{false, ""}, {true, "market"}, {true, "unavailable"}, {false, ""}}
+	for i, w := range want {
+		if got[i].Unplayable != w.unplayable || got[i].Restriction != w.restriction {
+			t.Errorf("%s: got %v %q, want %v %q", got[i].ID, got[i].Unplayable, got[i].Restriction, w.unplayable, w.restriction)
+		}
+	}
+}

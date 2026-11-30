@@ -21,13 +21,51 @@ import (
 	"github.com/jendahorak/bangerid/internal/spotify"
 )
 
+// CurrentSchema is the version of the stored track fields. Raise it when
+// spotify.Track gets a new field that must be fetched: an older stored library
+// is then fetched again (in the background, after the stored grid is shown).
+//
+//	1: Unplayable and Restriction (is_playable from the API)
+const CurrentSchema = 1
+
+// MaxAge is how long a stored library is trusted. The cheap version check
+// (total, newest added_at) does not see availability changes, so a library
+// older than this is fetched again in the background.
+const MaxAge = 24 * time.Hour
+
 // Library is one user's liked songs. Treat it as immutable after Put: readers
 // use it without a lock, so a change must be a new Library.
 type Library struct {
 	UserID    string
+	Schema    int
 	Version   spotify.Version
 	FetchedAt time.Time
 	Tracks    []spotify.Track
+
+	// Track ID -> index in Tracks. Built once on first use; not stored in the JSON file.
+	indexOnce sync.Once
+	index     map[string]int
+}
+
+// NeedsRefresh reports whether the library must be fetched again even though
+// its version did not change: an older schema, or older than MaxAge.
+func (l *Library) NeedsRefresh(now time.Time) bool {
+	return l.Schema < CurrentSchema || now.Sub(l.FetchedAt) > MaxAge
+}
+
+// Track returns the track with this ID. O(1) after the first call.
+func (l *Library) Track(trackID string) (spotify.Track, bool) {
+	l.indexOnce.Do(func() {
+		l.index = make(map[string]int, len(l.Tracks))
+		for i, t := range l.Tracks {
+			l.index[t.ID] = i
+		}
+	})
+	i, ok := l.index[trackID]
+	if !ok {
+		return spotify.Track{}, false
+	}
+	return l.Tracks[i], true
 }
 
 type Store struct {

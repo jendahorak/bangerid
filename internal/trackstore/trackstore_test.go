@@ -28,6 +28,24 @@ func TestPutGetSurvivesRestart(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, lib)
 	}
 
+	if tr, ok := got.Track("spotify:track:b"); !ok || tr.ID != "spotify:track:b" {
+		t.Fatal("Track: known ID not found after load from disk")
+	}
+	if _, ok := got.Track("spotify:track:zzz"); ok {
+		t.Fatal("Track: unknown ID found")
+	}
+
+	// Stored before the schema field existed (Schema 0): must be fetched again.
+	now := time.Now()
+	if !got.NeedsRefresh(now) {
+		t.Fatal("NeedsRefresh: schema 0 not detected")
+	}
+	fresh := &Library{Schema: CurrentSchema, FetchedAt: now.Add(-time.Hour)}
+	old := &Library{Schema: CurrentSchema, FetchedAt: now.Add(-MaxAge - time.Hour)}
+	if fresh.NeedsRefresh(now) || !old.NeedsRefresh(now) {
+		t.Fatal("NeedsRefresh: wrong answer for age")
+	}
+
 	if missing, err := New(dir).Get("other"); err != nil || missing != nil {
 		t.Fatalf("missing user: %v, %v", missing, err)
 	}

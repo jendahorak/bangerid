@@ -33,11 +33,15 @@
 :root {
     --font-display: "Pacifico", cursive;
     --font-body: "Oswald", "Arial Narrow", "Segoe UI", sans-serif;
-    --spotify-green: #1db954;
-    --spotify-black: #191414;
-    --spotify-dark-gray: #282828;
-    --spotify-light-gray: #b3b3b3;
-    --spotify-white: #ffffff;
+    /* Jukebox palette: lit yellow and amber glass, red accents, dark wood, cream. */
+    --jukebox-yellow: #ffd21f; /* main accent: playing ring, focus, buttons */
+    --jukebox-amber: #ff9a1a; /* hover and the hot end of the glow */
+    --jukebox-red: #e5322b; /* secondary accent */
+    --jukebox-wood: #2a140b; /* surfaces: cards, panel, menu */
+    --jukebox-wood-dark: #150904; /* page background */
+    --jukebox-wood-line: #5a3320; /* borders on wood */
+    --jukebox-cream: #fff4d6; /* text */
+    --jukebox-muted: #c9a98a; /* secondary text */
 }
 
 * {
@@ -60,78 +64,163 @@ html::-webkit-scrollbar {
 body {
     font-family: var(--font-body);
     letter-spacing: 0.02em;
-    background-color: #000;
-    color: var(--spotify-white);
+    background-color: var(--jukebox-wood-dark);
+    color: var(--jukebox-cream);
     min-height: 100vh;
     overflow-x: hidden;
 }
 
-/* Site Layout */
-.site-header {
-    /*background-color: var(--spotify-black);*/
-    border-bottom: 1px solid var(--spotify-dark-gray);
-    position: sticky;
-    top: 0;
-    z-index: 100;
-    padding: 0 20px;
-}
-
-.header-content {
-    height: 64px;
+/* The logo is the canvas behind the grid. The only glow in the app lives here.
+   The tiles flip in above it (main is a higher layer) and cover it. */
+.backdrop-logo {
+    position: fixed;
+    inset: 0;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    max-width: 100%;
-    margin: 0 auto;
-}
-
-.site-title {
+    justify-content: center;
     font-family: var(--font-display);
-    font-size: 1.9rem;
-    font-weight: 400; /* Pacifico has one weight; bold would be a fake synthetic bold */
-    letter-spacing: 0;
-    color: var(--spotify-green);
-    margin: 0;
+    font-size: clamp(3rem, 10vw, 8rem);
+    color: var(--jukebox-yellow);
+    text-shadow:
+        0 0 4px rgba(255, 210, 31, 0.9),
+        0 0 24px rgba(255, 154, 26, 0.7),
+        0 0 64px rgba(229, 50, 43, 0.45);
+    pointer-events: none;
+    user-select: none;
 }
 
-.header-nav {
-    display: flex;
-    gap: 15px;
-    align-items: center;
-}
-
-.nav-btn {
-    background-color: var(--spotify-green);
-    color: var(--spotify-white);
-    border: none;
-    padding: 10px 20px;
-    border-radius: 500px;
-    font-family: inherit; /* buttons do not inherit the font by default */
-    font-weight: 600;
-    font-size: 0.9rem;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    cursor: pointer;
+.login-link {
+    position: fixed;
+    left: 50%;
+    bottom: 22vh;
+    translate: -50% 0;
+    color: var(--jukebox-cream);
     text-decoration: none;
-    text-align: center;
-    transition: background-color 0.2s;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    font-size: 0.85rem;
+    opacity: 0.7;
 }
 
-.nav-btn:hover {
-    background-color: #1ed760;
+.login-link:hover,
+.login-link:focus-visible {
+    opacity: 1;
+    color: var(--jukebox-yellow);
 }
 
 .main-content {
-    padding: 20px;
-    min-height: calc(100vh - 64px);
+    position: relative;
+    z-index: 1; /* above the backdrop logo */
+    min-height: 100vh;
 }
 
+/* The only chrome: a small menu button in the corner, faint until hover. */
+/* Exactly in the top right corner, the size of a quadrant button (half a tile),
+   so it lines up with the grid edges instead of floating over a tile. */
+.menu {
+    position: fixed;
+    top: 0;
+    right: 0;
+    z-index: 50;
+}
+
+.menu-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    /* Solid dark square: visible on any cover, bright or dark. */
+    background: var(--jukebox-wood-dark);
+    color: var(--jukebox-cream);
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.15s ease;
+}
+
+.menu-toggle svg {
+    width: 16px;
+    height: 16px;
+}
+
+.menu:hover .menu-toggle,
+.menu-toggle:focus-visible,
+.menu-toggle[aria-expanded="true"] {
+    opacity: 1;
+}
+
+.menu-panel {
+    position: absolute;
+    top: 32px;
+    right: 0;
+    min-width: 160px;
+    padding: 6px 0;
+    background: var(--jukebox-wood-dark);
+    border: 1px solid var(--jukebox-wood-line);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+}
+
+.menu-label {
+    padding: 4px 14px;
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--jukebox-muted);
+}
+
+.menu-item {
+    display: block;
+    width: 100%;
+    padding: 6px 14px;
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: 0.9rem;
+    text-align: left;
+    text-decoration: none;
+    color: var(--jukebox-cream);
+    cursor: pointer;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+    color: var(--jukebox-yellow);
+    outline: none;
+}
+
+.menu-item.is-active {
+    color: var(--jukebox-yellow);
+}
+
+/* Sub-option: indented under its parent item, a little smaller. */
+.menu-subitem {
+    padding-left: 28px;
+    font-size: 0.8rem;
+}
+
+.menu-subitem::before {
+    content: "\2514\00a0"; /* a corner line and a space, joins it to the item above */
+    color: var(--jukebox-muted);
+}
+
+.menu-section {
+    margin-top: 6px;
+}
+
+.menu-logout {
+    margin-top: 6px;
+    border-top: 1px solid var(--jukebox-wood-line);
+    padding-top: 8px;
+}
 /* Full Screen Grid Layout */
+/* Tiles fill the full width: as many columns of at least 64 px as fit, then
+   each column stretches a little (about 64 to 70 px). No side margins. */
 .full-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, 64px);
+    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
     gap: 0;
-    justify-content: center;
 }
 
 .songs-grid {
@@ -140,11 +229,10 @@ body {
 }
 
 .song-card {
-    width: 64px;
-    height: 64px;
+    aspect-ratio: 1; /* square at any column width */
     overflow: hidden;
     position: relative;
-    background-color: var(--spotify-dark-gray);
+    background-color: var(--jukebox-wood);
     box-sizing: border-box;
 }
 
@@ -162,43 +250,43 @@ body {
     cursor: pointer;
 }
 
-/* Playing State */
+/* Not available in the user's country (shown only with "Unavailable tracks" on):
+   grey and dim, like Spotify. A click does nothing. */
+.song-card.is-unplayable {
+    cursor: not-allowed;
+}
+
+.song-card.is-unplayable .album-art {
+    filter: grayscale(1);
+    opacity: 0.3;
+}
+
+/* "Dim unavailable" off: full color, for the look. Clicks still do nothing. */
+.no-dim-unplayable .song-card.is-unplayable .album-art {
+    filter: none;
+    opacity: 1;
+}
+
+/* Playing state: a thin static ring. */
 .song-card.is-playing .album-art {
     opacity: 0.4;
 }
 
-.song-card.is-playing::after {
+.song-card.is-playing::after,
+.np-panel::after {
     content: "";
     position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    box-shadow: inset 0 0 0 4px var(--spotify-green);
+    inset: 0;
+    box-shadow: inset 0 0 0 2px var(--jukebox-yellow);
     pointer-events: none;
-    animation: pulse-border 2s infinite;
 }
-
-@keyframes pulse-border {
-    0% {
-        box-shadow: inset 0 0 0 2px var(--spotify-green);
-    }
-    50% {
-        box-shadow: inset 0 0 0 4px #1ed760;
-    }
-    100% {
-        box-shadow: inset 0 0 0 2px var(--spotify-green);
-    }
-}
-
 /* Now-playing overlays. One quadrant and one panel for the whole grid; the grid
    data-effect moves them over the playing card with transform (no layout). */
 #songs-grid {
     position: relative; /* offset parent for the cards and the overlays */
 }
 
-.np-quad,
-.np-panel {
+.np-quad {
     position: absolute;
     top: 0;
     left: 0;
@@ -213,12 +301,11 @@ body {
 /* 2x2 buttons of 32 px over the 64 px playing tile. Invisible until hover,
    so the cover stays visible; the buttons still take the clicks. */
 .np-quad {
-    width: 64px;
-    height: 64px;
+    /* Size = the tile size, set by the grid effect. Each button is a quarter. */
     display: grid;
-    grid-template-columns: 32px 32px;
-    grid-template-rows: 32px 32px;
-    background: rgba(0, 0, 0, 0.55);
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    background: rgba(21, 9, 4, 0.6); /* dark wood glass over the cover */
     opacity: 0;
     transition: opacity 0.15s ease;
 }
@@ -232,23 +319,23 @@ body {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--spotify-white);
+    color: var(--jukebox-cream);
     cursor: pointer;
     transition: color 0.15s ease, background-color 0.15s ease;
 }
 
 .np-btn:hover {
-    color: var(--spotify-green);
-    background-color: rgba(255, 255, 255, 0.08);
+    color: var(--jukebox-yellow);
+    background-color: rgba(255, 210, 31, 0.12);
 }
 
 .np-btn:focus-visible {
-    outline: 2px solid var(--spotify-green);
+    outline: 2px solid var(--jukebox-yellow);
     outline-offset: -2px;
 }
 
@@ -268,11 +355,23 @@ body {
 }
 
 /* Expanded panel: 300 px cover shown at 192 px, info on a dark strip. */
+/* The panel is a layer ABOVE the grid: no tile moves. The grid effect centers it
+   on the playing card (clamped at the edges) with the translate property.
+   Cues that it covers the grid:
+   - it grows out of the tile when it opens (scale from 1/3, origin = the tile;
+     the animation restarts each time [hidden] is removed),
+   - a dark edge and a large soft shadow fall onto the covers around it,
+   - on a track change it slides to the next tile instead of jumping. */
 .np-panel {
-    width: 192px;
-    height: 192px;
-    background: var(--spotify-dark-gray);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 0 2px var(--spotify-green);
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 30;
+    /* Size = 3 tiles, set by the grid effect. */
+    background: var(--jukebox-wood);
+    box-shadow:
+        0 0 0 1px rgba(0, 0, 0, 0.9),
+        0 16px 48px 12px rgba(0, 0, 0, 0.8);
     overflow: hidden;
 }
 
@@ -314,7 +413,7 @@ body {
 
 .np-artist {
     font-size: 0.7rem;
-    color: var(--spotify-light-gray);
+    color: var(--jukebox-muted);
 }
 
 .np-controls {

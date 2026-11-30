@@ -183,6 +183,53 @@ func averageColor(img image.Image) string {
 	return fmt.Sprintf("#%02x%02x%02x", r/n, g/n, b/n)
 }
 
+// SortKey orders colors for a rainbow grid. group 0: colored covers by hue
+// (0..360); group 1: low-saturation covers (gray, black, white) by lightness;
+// group 2: no color known yet. Sort by group, then by key.
+func SortKey(hex string) (group int, key float64) {
+	var r8, g8, b8 uint8
+	if _, err := fmt.Sscanf(hex, "#%02x%02x%02x", &r8, &g8, &b8); err != nil {
+		return 2, 0
+	}
+	r, g, b := float64(r8)/255, float64(g8)/255, float64(b8)/255
+	maxC, minC := max(r, g, b), min(r, g, b)
+	lightness := (maxC + minC) / 2
+	chroma := maxC - minC
+	// HSL saturation. Below 0.15 a cover reads as gray, and its hue is noise.
+	saturation := 0.0
+	if chroma > 0 {
+		saturation = chroma / (1 - abs(2*lightness-1))
+	}
+	if saturation < 0.15 {
+		return 1, lightness
+	}
+	var hue float64
+	switch maxC {
+	case r:
+		hue = 60 * mod((g-b)/chroma, 6)
+	case g:
+		hue = 60 * ((b-r)/chroma + 2)
+	default:
+		hue = 60 * ((r-g)/chroma + 4)
+	}
+	return 0, hue
+}
+
+func abs(x float64) float64 {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+func mod(a, b float64) float64 {
+	m := a - b*float64(int(a/b))
+	if m < 0 {
+		m += b
+	}
+	return m
+}
+
 // save writes the colors atomically: temp file, then rename.
 func (s *Store) save() error {
 	s.mu.RLock()

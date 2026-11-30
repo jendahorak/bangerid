@@ -39,8 +39,6 @@ var gridCompression = datastar.WithCompression(datastar.WithBrotli(), datastar.W
 func ParseGridTemplate(path string, colors *covercolors.Store) (*template.Template, error) {
 	return template.New("grid.html").
 		Funcs(template.FuncMap{
-			// Global card index: page start + index in page.
-			"add": func(a, b int) int { return a + b },
 			// Average cover color, shown until the image paints. "" if not known yet.
 			"covercolor": colors.Color,
 		}).
@@ -49,7 +47,6 @@ func ParseGridTemplate(path string, colors *covercolors.Store) (*template.Templa
 
 // gridData is the data for both templates in grid.html.
 type gridData struct {
-	Start  int
 	Tracks []spotify.Track
 }
 
@@ -77,19 +74,27 @@ func (l *Library) warmCoverColors(tracks []spotify.Track) {
 
 // patchGrid replaces the whole grid. Default mode is outer morph: Datastar finds
 // the element with the same id (#songs-grid) and morphs the new HTML into it.
-func (l *Library) patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track) error {
+// The tracks are filtered and sorted for the view first. Then $_layout changes, so the
+// grid effect runs again on the new DOM: it puts is-playing back on the playing
+// card and moves the overlays to it. The overlays keep their state through the
+// morph (data-ignore-morph). No view transition: it would apply the morph later,
+// after the $_layout signal, and the effect would run on the old DOM.
+func (l *Library) patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView) error {
 	// Render into a buffer first. A template error then cannot leave half a grid in the stream.
 	var buf bytes.Buffer
-	if err := l.GridTemplate.Execute(&buf, gridData{Tracks: tracks}); err != nil {
+	if err := l.GridTemplate.Execute(&buf, gridData{Tracks: sortTracks(v.filter(tracks), v.Order, l.Colors)}); err != nil {
 		return fmt.Errorf("render grid: %w", err)
 	}
-	return sse.PatchElements(buf.String())
+	if err := sse.PatchElements(buf.String()); err != nil {
+		return err
+	}
+	return sse.MarshalAndPatchSignals(map[string]int64{"_layout": time.Now().UnixMicro()})
 }
 
 // appendCards adds one page of cards at the end of #songs-cards.
-func (l *Library) appendCards(sse *datastar.ServerSentEventGenerator, start int, tracks []spotify.Track) error {
+func (l *Library) appendCards(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView) error {
 	var buf bytes.Buffer
-	if err := l.GridTemplate.ExecuteTemplate(&buf, "cards", gridData{Start: start, Tracks: tracks}); err != nil {
+	if err := l.GridTemplate.ExecuteTemplate(&buf, "cards", gridData{Tracks: v.filter(tracks)}); err != nil {
 		return fmt.Errorf("render cards: %w", err)
 	}
 	return sse.PatchElements(buf.String(), datastar.WithSelectorID("songs-cards"), datastar.WithModeAppend())
@@ -111,13 +116,28 @@ func gridFailed(sse *datastar.ServerSentEventGenerator, err error) {
 // The client calls it with data-init="@get('/grid')" on #songs-grid.
 //
 //	stored library:  send it at once, then check the version with one small
-//	                 request; if it changed, fetch again and replace the grid.
+//	                 request; if it changed, or the library is older than
+//	                 trackstore.MaxAge or has an older schema, fetch again and
+//	                 replace the grid.
 //	no library:      fetch pages in parallel; send page 1 as the grid and append
 //	                 the others in order as they arrive.
 func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ctx := r.Context() // canceled when the browser closes the stream
 	accessToken := ctx.Value(AccessTokenKey).(string)
+
+	// View from the $sort and $showUnplayable signals (GET sends signals in the
+	// query string). Allowlisted, and kept in cookies so the next page load starts
+	// with it. The cookies must be set before NewSSE writes the headers.
+	var signals struct {
+		Sort           string `json:"sort"`
+		ShowUnplayable bool   `json:"showUnplayable"`
+	}
+	if err := datastar.ReadSignals(r, &signals); err != nil {
+		slog.Warn("invalid grid signals", slog.Any("error", err))
+	}
+	view := gridView{Order: ValidSort(signals.Sort), ShowUnplayable: signals.ShowUnplayable}
+	setViewCookies(w, view)
 	sse := datastar.NewSSE(w, r, gridCompression)
 
 	userID, err := l.userIDFor(ctx, accessToken)
@@ -134,7 +154,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if lib != nil {
-		if err := l.patchGrid(sse, lib.Tracks); err != nil {
+		if err := l.patchGrid(sse, lib.Tracks, view); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 			return
 		}
@@ -147,12 +167,12 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("library version check failed", slog.Any("error", err))
 			return
 		}
-		if version == lib.Version {
+		if version == lib.Version && !lib.NeedsRefresh(time.Now()) {
 			slog.Info("library unchanged", "after", time.Since(start))
 			return
 		}
 
-		slog.Info("library changed, fetching again", "old", lib.Version, "new", version)
+		slog.Info("library changed or stale, fetching again", "old", lib.Version, "new", version, "schema", lib.Schema, "fetchedAt", lib.FetchedAt)
 		tracks, version, err := spotify.FetchLikedTracks(ctx, accessToken, nil)
 		if err != nil {
 			slog.Warn("library refresh failed", slog.Any("error", err))
@@ -160,27 +180,29 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 		}
 		l.saveLibrary(userID, version, tracks)
 		l.warmCoverColors(tracks)
-		if err := l.patchGrid(sse, tracks); err != nil {
+		if err := l.patchGrid(sse, tracks, view); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 		}
 		return
 	}
 
 	// No stored library (new user): stream pages so the first cards show early.
+	// Pages arrive in Spotify order; another sort order is applied at the end.
 	tracks, version, err := spotify.FetchLikedTracks(ctx, accessToken, func(pageStart int, page []spotify.Track) error {
 		if pageStart == 0 {
 			slog.Info("grid first page sent", "after", time.Since(start))
-			return l.patchGrid(sse, page)
+			return l.patchGrid(sse, page, gridView{Order: SortAdded, ShowUnplayable: view.ShowUnplayable})
 		}
-		return l.appendCards(sse, pageStart, page)
+		return l.appendCards(sse, page, view)
 	})
 	if err != nil {
 		gridFailed(sse, err)
 		return
 	}
-	if len(tracks) == 0 {
-		// No page was sent (no liked songs): replace the loading text.
-		if err := l.patchGrid(sse, nil); err != nil {
+	// No page was sent (no liked songs): replace the loading text.
+	// Another sort order: replace the streamed grid with the sorted one.
+	if len(tracks) == 0 || view.Order != SortAdded {
+		if err := l.patchGrid(sse, tracks, view); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 		}
 	}
@@ -194,6 +216,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 func (l *Library) saveLibrary(userID string, version spotify.Version, tracks []spotify.Track) {
 	err := l.Store.Put(&trackstore.Library{
 		UserID:    userID,
+		Schema:    trackstore.CurrentSchema,
 		Version:   version,
 		FetchedAt: time.Now().UTC(),
 		Tracks:    tracks,
@@ -216,7 +239,7 @@ func (l *Library) Play(w http.ResponseWriter, r *http.Request) {
 	// Only the fields declared here are decoded; the rest are ignored.
 	var signals struct {
 		DeviceID  string `json:"deviceId"`
-		PlayIndex int    `json:"playIndex"`
+		PlayTrack string `json:"playTrack"`
 	}
 	if err := datastar.ReadSignals(r, &signals); err != nil {
 		slog.Warn("invalid signals", slog.Any("error", err))
@@ -237,14 +260,20 @@ func (l *Library) Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The client sends an index, the server owns the track list. Out of range
-	// (prev on first card, next on last card) is not an error: do nothing.
-	// No library yet (first stream still loading) is the same: do nothing.
-	if lib == nil || signals.PlayIndex < 0 || signals.PlayIndex >= len(lib.Tracks) {
+	// The client sends a track ID; the server plays it only if it is in the
+	// user's library. No library yet (first stream still loading) or an unknown
+	// ID: do nothing.
+	// An unplayable track (not available in the user's market) is refused here:
+	// Spotify would answer 403 "Restriction violated".
+	if lib == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	trackURI := lib.Tracks[signals.PlayIndex].ID
+	if track, found := lib.Track(signals.PlayTrack); !found || track.Unplayable {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	trackURI := signals.PlayTrack
 
 	if signals.DeviceID == "" {
 		slog.Warn("player not ready, no device id", "track", trackURI)

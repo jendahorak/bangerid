@@ -123,6 +123,8 @@ Measured (headless Edge, 901 tracks, real templates and CSS):
 
 The track change is far below the 16 ms frame limit. If it ever matters: compute the position from the index and the column count, with no layout read.
 
+Update (branch `grid-reflow-and-sorting`): a reflow version (the grid flows around the panel) was tried and reverted, because moving tiles are confusing. The panel stays a layer above the grid, with a grow animation, a shadow and a slide. Details: `resources/grid_reflow_and_sorting_design.md`.
+
 ## Phase 5: Progressive Loading
 
 1. Render the first batch of cards in the initial HTML response.

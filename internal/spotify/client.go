@@ -31,6 +31,13 @@ type Track struct {
 	Name       string
 	Artist     string
 	AlbumImage string
+	// Unplayable is true when Spotify reports is_playable=false for the user's
+	// market (market=from_token). Named as the negative, so a library stored
+	// before this field existed reads as playable.
+	Unplayable bool
+	// Restriction is Spotify's reason when unplayable: "market" (not in this
+	// country), "product" (needs Premium), "explicit" (explicit content blocked).
+	Restriction string
 }
 
 // Version identifies the state of a liked-songs library cheaply.
@@ -55,7 +62,12 @@ type SavedTracksResponse struct {
 			URI        string      `json:"uri"`
 			Name       string      `json:"name"`
 			LinkedFrom *LinkedFrom `json:"linked_from"`
-			Artists    []struct {
+			// Sent because the request has market=from_token. Pointer: absent = unknown = playable.
+			IsPlayable   *bool `json:"is_playable"`
+			Restrictions *struct {
+				Reason string `json:"reason"`
+			} `json:"restrictions"`
+			Artists []struct {
 				Name string `json:"name"`
 			} `json:"artists"`
 			Album struct {
@@ -227,6 +239,13 @@ func toTracks(page *SavedTracksResponse) []Track {
 		}
 
 		track := Track{ID: stableURI, Name: item.Track.Name}
+		if item.Track.IsPlayable != nil && !*item.Track.IsPlayable {
+			track.Unplayable = true
+			track.Restriction = "unavailable"
+			if item.Track.Restrictions != nil && item.Track.Restrictions.Reason != "" {
+				track.Restriction = item.Track.Restrictions.Reason
+			}
+		}
 		if len(item.Track.Artists) > 0 {
 			track.Artist = item.Track.Artists[0].Name
 		}
