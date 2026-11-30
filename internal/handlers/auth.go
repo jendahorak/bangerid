@@ -147,7 +147,27 @@ func CallbackHandler(oauthConfig *oauth2.Config) http.HandlerFunc {
 			})
 		}
 
-		// Redirect to your application's main page
-		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+		// Popup login: tell the opener page (same origin only) and close, so the
+		// opener keeps running (and its music plays on). Without an opener (popup
+		// blocked, or the login opened in the same tab): go to the main page.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprint(w, loginDonePage)
 	}
 }
+
+// loginDonePage ends the OAuth flow. The message carries no data: the tokens are
+// in HttpOnly cookies, and the opener only learns that it can load the app now.
+const loginDonePage = `<!doctype html>
+<meta charset="utf-8">
+<title>Logged in</title>
+<script>
+  if (window.opener && !window.opener.closed) {
+    window.opener.postMessage("bangerid-logged-in", location.origin);
+    window.close();
+  } else {
+    location.replace("/");
+  }
+</script>
+<noscript><a href="/">Continue</a></noscript>
+`

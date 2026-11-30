@@ -34,6 +34,7 @@
          _expanded     local only: the now-playing panel is open
          _cover        local only: 300 px cover of the playing track (from the SDK)
          _menu         local only: the menu is open
+         _loggedIn     local only: the page shows the grid (else the login screen)
          _dimUnplayable local only: unavailable covers are grey and dim (default on);
                        kept in the grid_dim_unplayable cookie, read by the server on page load
          _layout       local only: changes on window resize and after each grid patch,
@@ -45,10 +46,12 @@
          Esc = close the menu, then the panel. The keys click the quadrant buttons,
          so the play logic exists in one place. Ignored in form fields. -->
     <body
-        data-signals="{deviceId: '', playTrack: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}}"
+        data-signals="{deviceId: '', playTrack: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}, _loggedIn: {{ .LoggedIn }}}"
         data-on:player-ready__window="$deviceId = evt.detail.deviceId"
         data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''"
         data-class:no-dim-unplayable="!$_dimUnplayable"
+        data-on:pointerdown__window="!$_loggedIn && window.bangeridAudio.startLounge()"
+        data-on:message__window="evt.origin === location.origin && evt.data === 'bangerid-logged-in' && @get('/enter')"
         data-on:resize__window__debounce.100ms="
             return (() => {
                 $_layout++;
@@ -59,6 +62,8 @@
         "
         data-on:keydown__window="
             return (() => {
+                // Login screen: the first key starts the lounge loop (sound needs a user gesture).
+                if (!$_loggedIn) { window.bangeridAudio.startLounge(); return; }
                 if (evt.target.closest?.('input, textarea, select, button')) return;
                 if (evt.key === 'Escape') { if ($_menu) $_menu = false; else $_expanded = false; return; }
                 if (evt.key === 'm' || evt.key === 'M') { $_menu = !$_menu; return; }
@@ -84,6 +89,24 @@
         <!-- Logo on the canvas behind the grid. The tiles load on top and cover it. -->
         <div class="backdrop-logo" aria-hidden="true">Bangrid</div>
 
+        <!-- Lounge loop on the login screen (CC BY 3.0, credit below and in the menu).
+             Streamed on play. With the popup login it plays on and fades out with the
+             grid flip; without a popup it fades out before the page goes to the login. -->
+        {{ if not .LoggedIn }}
+        <audio id="lounge-audio" src="/static/audio/lounge_loop.mp3" preload="none" loop></audio>
+        {{ end }}
+
+        {{ template "app-view" . }}
+
+        <script src="/static/js/app.js"></script>
+    </body>
+</html>
+
+{{/* The part of the page that changes at login. /enter renders it with LoggedIn
+     true and morphs it in (same id), so a popup login keeps the page, and the
+     lounge loop, alive. */}}
+{{ define "app-view" }}
+<div id="app-view">
         {{ if .LoggedIn }}
         <!-- The only chrome: a small menu button in the top right corner. M opens it too. -->
         <nav class="menu" data-on:click__outside="$_menu = false">
@@ -102,6 +125,7 @@
                 <!-- Sub-option of "Unavailable tracks": shown only while that is on. -->
                 <button class="menu-item menu-subitem" data-show="$showUnplayable" style="display: none" data-class:is-active="$_dimUnplayable" data-on:click="$_dimUnplayable = !$_dimUnplayable; document.cookie = 'grid_dim_unplayable=' + ($_dimUnplayable ? '1' : '0') + '; path=/; max-age=31536000; samesite=lax'">Dim</button>
                 <a class="menu-item menu-logout" href="/logout">Log out</a>
+                <a class="menu-credit" href="https://freemusicarchive.org/music/Broke_For_Free/Slam_Funk/" target="_blank" rel="noopener">Music: "Drop of Water In the Ocean" by Broke For Free, CC BY 3.0</a>
             </div>
         </nav>
 
@@ -119,9 +143,8 @@
             ></div>
         </main>
         {{ else }}
-        <a class="login-link" href="/login">Log in with Spotify</a>
+        <a class="login-link" href="/login" data-on:click__prevent="window.bangeridAudio.login(el.href)">Log in with Spotify</a>
+        <a class="login-credit" href="https://freemusicarchive.org/music/Broke_For_Free/Slam_Funk/" target="_blank" rel="noopener">Music: "Drop of Water In the Ocean" by Broke For Free, CC BY 3.0</a>
         {{ end }}
-
-        <script src="/static/js/app.js"></script>
-    </body>
-</html>
+</div>
+{{ end }}

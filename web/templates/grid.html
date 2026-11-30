@@ -117,11 +117,18 @@
                 if (r.top > vh) { below = true; continue; }
                 if (r.bottom >= 0) fresh.push([c, r]);
             }
+            let lastDelay = 0;
             for (const [c, r] of fresh) {
                 const d = Math.hypot(r.left + r.width / 2 - vw / 2, r.top + r.height / 2 - vh / 2);
-                c.style.setProperty('--enter-delay', Math.round(d / r.width * 90) + 'ms');
+                const delay = Math.round(d / r.width * 90);
+                lastDelay = Math.max(lastDelay, delay);
+                c.style.setProperty('--enter-delay', delay + 'ms');
                 c.classList.add('is-entering');
             }
+            // The grid is loaded: the lounge loop (after a popup login) stops. With a
+            // flip it fades out with it and ends when the last tile lands (last
+            // delay + 0.7 s flip); without a flip it fades out in 0.7 s.
+            if (el.children.length) window.bangeridAudio?.fadeOutWith(fresh.length ? lastDelay + 700 : 700);
         })()
     "
 >{{ template "cards" . }}</div>

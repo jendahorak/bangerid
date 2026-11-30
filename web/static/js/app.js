@@ -1,7 +1,63 @@
-// Spotify Web Playback SDK setup. This file does not change the DOM.
-// It forwards SDK events as window events. <body> in index.html copies them
-// into Datastar signals with data-on:*__window. All UI state comes from signals.
+// Page scripts: the Spotify Web Playback SDK setup and the page music.
+// They do not change the grid DOM. SDK events go out as window events; <body>
+// in index.html copies them into Datastar signals with data-on:*__window.
 window.spotifyPlayer = null;
+
+// Page music: the lounge loop on the login screen. Browsers allow sound only
+// after a click or key press on the page, so the page starts it from its first
+// interaction. The login runs in a popup, so this page (and the music) stays
+// alive; the music fades out with the grid flip (fadeOutWith).
+window.bangeridAudio = (() => {
+  const LOUNGE_VOLUME = 0.45;
+  const lounge = () => document.getElementById("lounge-audio");
+
+  // fadeVolume moves the volume of an <audio> element to `to` over `ms`, then
+  // calls done. A timer, not requestAnimationFrame: rAF stops in background
+  // tabs, and the music would then never change.
+  function fadeVolume(audio, to, ms, done) {
+    const from = audio.volume, start = performance.now();
+    const timer = setInterval(() => {
+      const k = Math.min(1, (performance.now() - start) / ms);
+      audio.volume = from + (to - from) * k;
+      if (k === 1) {
+        clearInterval(timer);
+        done?.();
+      }
+    }, 50);
+  }
+
+  return {
+    // startLounge plays the lounge loop with a fade-in. Safe to call often.
+    startLounge() {
+      const audio = lounge();
+      if (!audio || !audio.paused) return;
+      audio.volume = 0;
+      audio.play().then(() => fadeVolume(audio, LOUNGE_VOLUME, 2000)).catch(() => {});
+    },
+
+    // login opens the Spotify login in a popup, so this page keeps playing.
+    // If the browser blocks the popup: fade the music out and go in this tab.
+    login(url) {
+      const popup = window.open(url, "bangerid-login", "popup,width=480,height=720");
+      if (popup) return;
+      const audio = lounge();
+      if (!audio || audio.paused) {
+        location.href = url;
+        return;
+      }
+      fadeVolume(audio, 0, 800);
+      setTimeout(() => (location.href = url), 850);
+    },
+
+    // fadeOutWith fades the loop out over ms (the length of the grid flip), then
+    // stops it. The stream-in effect calls it when the first tiles flip in.
+    fadeOutWith(ms) {
+      const audio = lounge();
+      if (!audio || audio.paused) return;
+      fadeVolume(audio, 0, ms, () => audio.pause());
+    },
+  };
+})();
 
 // panelCover picks the cover for the 192 px now-playing panel: the smallest
 // image at least 300 px wide (sharp on 2x screens), else the largest one.
@@ -12,10 +68,23 @@ function panelCover(images) {
   return (bySize.find((img) => (img.width || 0) >= 300) || bySize.at(-1)).url;
 }
 
-window.onSpotifyWebPlaybackSDKReady = () => {
-  const token = window.spotifyToken;
-  if (!token) return;
+// The player starts when both are true: the SDK script is ready, and the user
+// is logged in (at page load, or later after a popup login via /enter).
+let sdkReady = false;
+let loggedIn = !!window.spotifyToken;
 
+window.onSpotifyWebPlaybackSDKReady = () => {
+  sdkReady = true;
+  if (loggedIn) startPlayer();
+};
+
+// bangeridStartPlayer is called by /enter after a popup login.
+window.bangeridStartPlayer = () => {
+  loggedIn = true;
+  if (sdkReady && !window.spotifyPlayer) startPlayer();
+};
+
+function startPlayer() {
   window.spotifyPlayer = new Spotify.Player({
     name: "Bangerid Web Player",
     // The SDK calls this whenever it needs a token, also after the first one
@@ -32,7 +101,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
       } catch (err) {
         console.warn("token request failed", err);
       }
-      cb(token);
+      cb(window.spotifyToken);
     },
     volume: 0.5,
   });
@@ -40,9 +109,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   // -> $deviceId, sent to /play with each request
   window.spotifyPlayer.addListener("ready", ({ device_id }) => {
     console.log("Ready with Device ID", device_id);
-    window.dispatchEvent(
-      new CustomEvent("player-ready", { detail: { deviceId: device_id } }),
-    );
+    window.dispatchEvent(new CustomEvent("player-ready", { detail: { deviceId: device_id } }));
   });
 
   window.spotifyPlayer.addListener("not_ready", ({ device_id }) => {
@@ -61,7 +128,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
     console.error("Failed to validate Spotify account", message);
   });
 
-  // -> $currentTrack, $isPaused, and clears $_loadingTrack
+  // -> $currentTrack, $isPaused, $_cover, and clears $_loadingTrack
   window.spotifyPlayer.addListener("player_state_changed", (state) => {
     if (!state || !state.track_window.current_track) return;
 
@@ -81,4 +148,4 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   });
 
   window.spotifyPlayer.connect();
-};
+}

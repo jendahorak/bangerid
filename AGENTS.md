@@ -71,7 +71,9 @@ Primary goal: speed. Every change must keep or improve load time and playback la
 - The server owns state and renders HTML. The browser shows it.
 - Use Go standard library first (`net/http`, `html/template`, `log/slog`). Add a dependency only when the standard library cannot do the job.
 - No frontend build step. No npm. No SPA framework.
-- JavaScript is only for the Spotify Web Playback SDK. Its job is to write SDK events into Datastar signals.
+- JavaScript is only for the Spotify Web Playback SDK (it writes SDK events into Datastar signals) and for the page music (`window.bangeridAudio` in `app.js`: the lounge loop on the login screen).
+- The Spotify login runs in a popup, so the page (and its music) stays alive. The callback page posts `bangerid-logged-in` to the opener (same origin); the page then loads `/enter`, which morphs in the app view (template `app-view`) and starts the player. The loop fades out with the grid flip. If the popup is blocked, the login runs in the same tab after a short fade-out.
+- Sound starts only from a user gesture (browser autoplay policy), so the loop starts on the first click or key.
 
 ### Datastar
 
