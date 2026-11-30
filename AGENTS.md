@@ -79,6 +79,7 @@ Primary goal: speed. Every change must keep or improve load time and playback la
 - Versions are pinned: client `datastar@v1.0.5`, Go SDK `github.com/starfederation/datastar-go v1.2.2`. Do not change versions without a request.
 - Server responses for interaction use SSE (`datastar.NewSSE`). Client input comes from `datastar.ReadSignals`.
 - Use `data-class`, `data-show` and `data-on:*` for UI state. Do not change the DOM by hand in JavaScript.
+- Exception for large lists (the track grid): no Datastar attributes on each item. Use one delegated `data-on:click` and one `data-effect` on the list root. The effect changes classes only on the old and new item. Reason: per-item bindings make cost grow with the number of items (see roadmap Phase 2.1).
 
 ### Track Identity
 

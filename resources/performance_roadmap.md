@@ -47,6 +47,8 @@ Reference: `resources/datastar_v1.0.5_docs.md`. Versions: client `v1.0.5`, Go SD
 
 ## Phase 2.1: Constant Number of Bindings
 
+Status: done. Results are in "Measurement Results".
+
 Reason: each card has 6 Datastar bindings (`data-class` x3, `data-on:click` x3). Bind time and track-change time grow linearly with the number of tracks (see "Measurement Results").
 
 1. One `data-on:click` on the grid root. Read the card index from `evt.target.closest(...)` (event delegation).
@@ -119,3 +121,18 @@ Findings:
 2. Track change is at the 16 ms frame limit with 901 tracks and grows linearly. Phase 2.1 fixes it.
 3. The HTML is 1.2 MB without compression. Phase 2.1 makes it smaller. Phase 5 adds gzip or brotli.
 4. `/play` time is almost all the Spotify API call. Full click-to-audio time is not measured yet (needs DevTools in a logged-in session).
+
+### 2026-11-30: After Phase 2.1 (2 bindings on the grid root, static cards)
+
+Same method as above.
+
+| Tracks | Render | HTML size | Insert + bind + paint | Track change avg / max |
+|---|---|---|---|---|
+| 901 | 5 ms (was 9) | 509 KB (was 1.20 MB) | 85 to 99 ms (was 198 to 576) | 0.4 ms / 0.8 ms (was 8 to 19 / 10 to 27) |
+| 5000 | 24 ms (was 44) | 2.83 MB (was 6.65 MB) | 384 to 489 ms (was 2.0 to 2.8 s) | 1.3 to 3.7 ms / 1.5 to 4.7 ms (was 92 to 124 / 106 to 189) |
+
+Findings:
+
+1. Track change is now far below the 16 ms frame limit, also with 5000 tracks.
+2. Insert time still grows with the number of cards. This is DOM and layout work, not Datastar. Phase 5 (batches) spreads it over several frames.
+3. The remaining HTML is about 565 bytes for each card. Most of it is the image URL, the id and the three buttons.

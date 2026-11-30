@@ -1,45 +1,38 @@
-<!-- Root element has the same id as the placeholder in index.html, so Datastar morphs it in place. -->
-<div id="songs-grid" class="full-grid">
+<!-- Root element has the same id as the placeholder in index.html, so Datastar morphs it in place.
+
+     Constant number of bindings (roadmap Phase 2.1): the cards are static HTML.
+     Only this root has Datastar attributes, so cost does not grow with the number of tracks.
+
+     data-on:click: event delegation. A click on any card or button bubbles up to here.
+       pause button          -> toggle the SDK player
+       card / prev / next    -> $playIndex = card index + data-offset, then POST /play
+       /play ignores an index out of range (prev on first card, next on last card).
+
+     data-effect: runs when $currentTrack, $isPaused or $_loadingTrack changes.
+       Statement 1 reads all three signals, so the effect always depends on all three.
+       (A signal read only after ?. is not tracked in a run where ?. stops early.)
+       Then it clears the state classes on the few elements that have them, and sets
+       them on the card whose id is the track URI. O(1) per change, not O(cards). -->
+<div
+    id="songs-grid"
+    class="full-grid"
+    data-on:click="evt.target.closest('.pause-btn') ? window.spotifyPlayer?.togglePlay() : evt.target.closest('.song-card') && ($playIndex = +evt.target.closest('.song-card').dataset.index + +(evt.target.closest('[data-offset]')?.dataset.offset || 0), @post('/play'))"
+    data-effect="
+        [$currentTrack, $isPaused, $_loadingTrack];
+        el.querySelectorAll('.is-playing, .is-loading, .is-paused').forEach(e => e.classList.remove('is-playing', 'is-loading', 'is-paused'));
+        document.getElementById($_loadingTrack)?.classList.add('is-loading');
+        document.getElementById($currentTrack)?.classList.add('is-playing');
+        $isPaused && document.getElementById($currentTrack)?.querySelector('.pause-btn').classList.add('is-paused')
+    "
+>
 <div class="songs-grid">
     {{ range $index, $track := . }}
-    <!-- html/template escaping:
-         data-on:* is a JS context (data- prefix removed, "on..." remains), so {{ .ID }}
-         is written WITHOUT quotes: the template outputs a quoted, escaped JS string.
-         data-class:* is a plain attribute, so the value needs quotes in the expression.
-         UI state comes only from signals. The SDK bridge in app.js sets $currentTrack
-         and $isPaused. /play sets $_loadingTrack. -->
-    <div
-        class="song-card"
-        data-class:is-playing="$currentTrack == '{{ $track.ID }}'"
-        data-class:is-loading="$_loadingTrack == '{{ $track.ID }}'"
-        data-on:click="$playIndex = {{ $index }}; $_loadingTrack = {{ $track.ID }}; @post('/play')"
-    >
-        <img
-            src="{{ $track.AlbumImage }}"
-            alt="{{ $track.Name }}"
-            loading="lazy"
-            class="album-art"
-        />
-
-        <!-- __stop: the click does not reach the card, so it does not also play this card.
-             /play ignores an index out of range (prev on first card, next on last card). -->
+    <div class="song-card" id="{{ $track.ID }}" data-index="{{ $index }}">
+        <img src="{{ $track.AlbumImage }}" alt="{{ $track.Name }}" loading="lazy" class="album-art" />
         <div class="playback-controls">
-            <button
-                class="control-btn prev-btn"
-                aria-label="Previous"
-                data-on:click__stop="$playIndex = {{ $index }} - 1; @post('/play')"
-            ></button>
-            <button
-                class="control-btn pause-btn"
-                aria-label="Pause"
-                data-class:is-paused="$isPaused && $currentTrack == '{{ $track.ID }}'"
-                data-on:click__stop="window.spotifyPlayer?.togglePlay()"
-            ></button>
-            <button
-                class="control-btn next-btn"
-                aria-label="Next"
-                data-on:click__stop="$playIndex = {{ $index }} + 1; @post('/play')"
-            ></button>
+            <button class="control-btn prev-btn" aria-label="Previous" data-offset="-1"></button>
+            <button class="control-btn pause-btn" aria-label="Pause"></button>
+            <button class="control-btn next-btn" aria-label="Next" data-offset="1"></button>
         </div>
     </div>
     {{ end }}
