@@ -2,10 +2,27 @@ package spotify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"time"
+)
+
+// APIBaseURL is a variable so tests can point it at a fake server.
+var APIBaseURL = "https://api.spotify.com/v1"
+
+// One shared client: it keeps TCP+TLS connections to Spotify open and reuses
+// them. A new client per call pays the connection setup each time.
+var httpClient = &http.Client{Timeout: 15 * time.Second}
+
+const (
+	pageSize = 50 // Spotify maximum for /me/tracks
+	// Parallel page requests. Enough to hide latency, low enough to stay
+	// below the Spotify rate limit.
+	fetchConcurrency = 6
 )
 
 // Track represents a simplified Spotify track for our grid
@@ -14,6 +31,14 @@ type Track struct {
 	Name       string
 	Artist     string
 	AlbumImage string
+}
+
+// Version identifies the state of a liked-songs library cheaply.
+// Liked songs are sorted newest first. Adding a song changes NewestAddedAt,
+// removing a song changes Total. One request with limit=1 reads both.
+type Version struct {
+	Total         int
+	NewestAddedAt string
 }
 
 type LinkedFrom struct {
@@ -42,130 +67,203 @@ type SavedTracksResponse struct {
 			} `json:"album"`
 		} `json:"track"`
 	} `json:"items"`
-	Next   *string `json:"next"`  // URL to next page, null if last page
-	Total  int     `json:"total"` // Total number of liked tracks
-	Limit  int     `json:"limit"`
-	Offset int     `json:"offset"`
+	Total int `json:"total"` // Total number of liked tracks
 }
 
-// FetchLikedTracks retrieves all of the user's saved/liked tracks from Spotify
-func FetchLikedTracks(accessToken string) ([]Track, error) {
-	var allTracks []Track
-	url := "https://api.spotify.com/v1/me/tracks?limit=50&market=from_token"
+// getJSON sends an authorized GET and decodes the JSON body into out.
+func getJSON(ctx context.Context, accessToken, rawURL string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	// Create HTTP client
-	client := &http.Client{}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("request %s: %w", req.URL.Path, err)
+	}
+	defer resp.Body.Close()
 
-	for url != "" {
-		// Create request
-		req, err := http.NewRequest("GET", url, nil)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create request: %w", err)
-		}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("spotify API error %d: %s", resp.StatusCode, string(body))
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decode response: %w", err)
+	}
+	return nil
+}
 
-		// Add authorization header with the access token
-		req.Header.Set("Authorization", "Bearer "+accessToken)
+// FetchCurrentUserID returns the Spotify user ID of the token owner.
+func FetchCurrentUserID(ctx context.Context, accessToken string) (string, error) {
+	var me struct {
+		ID string `json:"id"`
+	}
+	if err := getJSON(ctx, accessToken, APIBaseURL+"/me", &me); err != nil {
+		return "", fmt.Errorf("fetch current user: %w", err)
+	}
+	if me.ID == "" {
+		return "", fmt.Errorf("fetch current user: empty id")
+	}
+	return me.ID, nil
+}
 
-		// Make the request
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch tracks: %w", err)
-		}
-		defer resp.Body.Close()
+// fetchPage fetches one page of liked tracks at the given offset.
+func fetchPage(ctx context.Context, accessToken string, offset, limit int) (*SavedTracksResponse, error) {
+	q := url.Values{
+		"limit":  {fmt.Sprint(limit)},
+		"offset": {fmt.Sprint(offset)},
+		"market": {"from_token"}, // enables linked_from (track relinking)
+	}
+	var page SavedTracksResponse
+	if err := getJSON(ctx, accessToken, APIBaseURL+"/me/tracks?"+q.Encode(), &page); err != nil {
+		return nil, fmt.Errorf("fetch page at offset %d: %w", offset, err)
+	}
+	return &page, nil
+}
 
-		// Check for errors
-		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			return nil, fmt.Errorf("spotify API error %d: %s", resp.StatusCode, string(body))
-		}
+// FetchVersion reads the library version with one small request.
+func FetchVersion(ctx context.Context, accessToken string) (Version, error) {
+	page, err := fetchPage(ctx, accessToken, 0, 1)
+	if err != nil {
+		return Version{}, err
+	}
+	return versionOf(page), nil
+}
 
-		// Parse JSON response
-		var response SavedTracksResponse
-		if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
-			return nil, fmt.Errorf("failed to decode response: %w", err)
-		}
+func versionOf(page *SavedTracksResponse) Version {
+	v := Version{Total: page.Total}
+	if len(page.Items) > 0 {
+		v.NewestAddedAt = page.Items[0].AddedAt
+	}
+	return v
+}
 
-		// Extract simplified track data
-		for _, item := range response.Items {
-			stableURI := item.Track.URI
+// FetchLikedTracks retrieves all liked tracks. Page 1 gives the total; the
+// remaining pages are fetched in parallel (fetchConcurrency at a time).
+//
+// onPage, if not nil, is called once per page IN ORDER, with the index of the
+// page's first track in the final list. This lets the caller stream pages to
+// the browser while later pages are still loading. An error from onPage stops
+// the fetch.
+func FetchLikedTracks(ctx context.Context, accessToken string, onPage func(start int, tracks []Track) error) ([]Track, Version, error) {
+	// Cancel the outstanding page requests if we return early (error).
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-			if item.Track.LinkedFrom != nil && item.Track.LinkedFrom.URI != "" {
-				stableURI = item.Track.LinkedFrom.URI
+	first, err := fetchPage(ctx, accessToken, 0, pageSize)
+	if err != nil {
+		return nil, Version{}, err
+	}
+	version := versionOf(first)
+
+	// One result channel per remaining page. Buffered (1) so a worker never
+	// blocks, even when we stop reading after an error.
+	type result struct {
+		page *SavedTracksResponse
+		err  error
+	}
+	var results []chan result
+	sem := make(chan struct{}, fetchConcurrency)
+	for offset := pageSize; offset < first.Total; offset += pageSize {
+		ch := make(chan result, 1)
+		results = append(results, ch)
+		go func(offset int) {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				ch <- result{err: ctx.Err()}
+				return
 			}
-
-			track := Track{
-				ID:   stableURI,
-				Name: item.Track.Name,
-			}
-
-			// Get first artist name
-			if len(item.Track.Artists) > 0 {
-				track.Artist = item.Track.Artists[0].Name
-			}
-
-			// Get smallest album image (usually the last one in the array)
-			// Images are ordered: [0]=largest, [last]=smallest (typically 64x64)
-			images := item.Track.Album.Images
-			if len(images) > 0 {
-				// Try to find exact 64x64 match first
-				found := false
-				for _, img := range images {
-					if img.Height == 64 && img.Width == 64 {
-						track.AlbumImage = img.URL
-						found = true
-						break
-					}
-				}
-				// Fallback to last image (usually smallest) or first (if only one exists)
-				if !found {
-					track.AlbumImage = images[len(images)-1].URL
-				}
-			} else {
-				// Log missing images to debug console
-				fmt.Printf("Warning: Track '%s' (ID: %s) has no album images - SKIPPING\n", track.Name, track.ID)
-				continue // Skip this track entirely
-			}
-
-			allTracks = append(allTracks, track)
-		}
-
-		// Check if there's a next page
-		if response.Next != nil {
-			url = *response.Next
-		} else {
-			url = "" // Exit loop
-		}
+			defer func() { <-sem }()
+			page, err := fetchPage(ctx, accessToken, offset, pageSize)
+			ch <- result{page: page, err: err}
+		}(offset)
 	}
 
-	return allTracks, nil
+	// Consume pages in order. Workers run ahead in parallel; we only wait
+	// when the next page in order is not ready yet.
+	all := make([]Track, 0, first.Total)
+	add := func(page *SavedTracksResponse) error {
+		tracks := toTracks(page)
+		if onPage != nil && len(tracks) > 0 {
+			if err := onPage(len(all), tracks); err != nil {
+				return err
+			}
+		}
+		all = append(all, tracks...)
+		return nil
+	}
+
+	if err := add(first); err != nil {
+		return nil, Version{}, err
+	}
+	for _, ch := range results {
+		r := <-ch
+		if r.err != nil {
+			return nil, Version{}, r.err
+		}
+		if err := add(r.page); err != nil {
+			return nil, Version{}, err
+		}
+	}
+	return all, version, nil
+}
+
+// toTracks converts one API page into grid tracks.
+func toTracks(page *SavedTracksResponse) []Track {
+	tracks := make([]Track, 0, len(page.Items))
+	for _, item := range page.Items {
+		// Stable ID: the URI the user saved. Spotify may relink to another
+		// URI for the user's market; linked_from keeps the original.
+		stableURI := item.Track.URI
+		if item.Track.LinkedFrom != nil && item.Track.LinkedFrom.URI != "" {
+			stableURI = item.Track.LinkedFrom.URI
+		}
+
+		images := item.Track.Album.Images
+		if len(images) == 0 {
+			continue // no cover, nothing to show in the grid
+		}
+
+		track := Track{ID: stableURI, Name: item.Track.Name}
+		if len(item.Track.Artists) > 0 {
+			track.Artist = item.Track.Artists[0].Name
+		}
+
+		// Smallest image: exact 64x64 if present, else the last one
+		// (Spotify orders images largest first).
+		track.AlbumImage = images[len(images)-1].URL
+		for _, img := range images {
+			if img.Height == 64 && img.Width == 64 {
+				track.AlbumImage = img.URL
+				break
+			}
+		}
+		tracks = append(tracks, track)
+	}
+	return tracks
 }
 
 // PlayTrack starts playback of a specific track on a specific device
-func PlayTrack(accessToken, deviceID, trackURI string) error {
-	url := fmt.Sprintf("https://api.spotify.com/v1/me/player/play?device_id=%s", deviceID)
+func PlayTrack(ctx context.Context, accessToken, deviceID, trackURI string) error {
+	playURL := APIBaseURL + "/me/player/play?device_id=" + url.QueryEscape(deviceID)
 
-	// Create the body: {"uris": ["spotify:track:track_uri"]}
-	bodyData := map[string][]string{
-		"uris": {trackURI},
-	}
-	jsonBody, err := json.Marshal(bodyData)
+	jsonBody, err := json.Marshal(map[string][]string{"uris": {trackURI}})
 	if err != nil {
-		return fmt.Errorf("failed to marshal play request: %w", err)
+		return fmt.Errorf("marshal play request: %w", err)
 	}
 
-	// Create request
-	req, err := http.NewRequest("PUT", url, bytes.NewBuffer(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, playURL, bytes.NewReader(jsonBody))
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return fmt.Errorf("create request: %w", err)
 	}
-
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to perform play request: %w", err)
+		return fmt.Errorf("play request: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -173,6 +271,5 @@ func PlayTrack(accessToken, deviceID, trackURI string) error {
 		respBody, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("spotify play error %d: %s", resp.StatusCode, string(respBody))
 	}
-
 	return nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jendahorak/bangerid/internal/handlers"
 	spotifyClient "github.com/jendahorak/bangerid/internal/spotify"
+	"github.com/jendahorak/bangerid/internal/trackstore"
 	"github.com/joho/godotenv"
 	"github.com/starfederation/datastar-go/datastar"
 	"golang.org/x/oauth2"
@@ -20,16 +22,29 @@ import (
 
 var (
 	oauthConfig *oauth2.Config
-	// Simple global cache for single user. Each request runs in its own goroutine,
-	// so access goes through cacheMu. RWMutex: many readers at once, one writer.
-	cacheMu     sync.RWMutex
-	tracksCache []spotifyClient.Track
 
-	// Parsed once at startup. Parsing per request reads and parses the files each time.
-	// template.Must stops the server at startup if a template is broken.
-	indexTemplate = template.Must(template.ParseFiles("web/templates/index.html"))
-	gridTemplate  = template.Must(template.ParseFiles("web/templates/grid.html"))
+	// Liked songs for each user: memory first, JSON file in data/ after a restart.
+	store = trackstore.New("data")
+
+	// Parsed once at startup by parseTemplates.
+	indexTemplate *template.Template
+	gridTemplate  *template.Template
+
+	// The grid is about 500 KB of repetitive HTML: compresses about 10x.
+	// Brotli for HTTPS clients, gzip otherwise (browsers send br only over HTTPS).
+	gridCompression = datastar.WithCompression(datastar.WithBrotli(), datastar.WithGzip())
 )
+
+// parseTemplates parses all templates once. Parsing per request reads and parses
+// the files each time. template.Must stops the server at startup if a template
+// is broken. Paths are relative to the repo root (the working directory).
+func parseTemplates() {
+	indexTemplate = template.Must(template.ParseFiles("web/templates/index.html"))
+	// "add" computes the global card index: page start + index in page.
+	gridTemplate = template.Must(template.New("grid.html").
+		Funcs(template.FuncMap{"add": func(a, b int) int { return a + b }}).
+		ParseFiles("web/templates/grid.html"))
+}
 
 // loggingMiddleware wraps an HTTP handler and logs each request
 func loggingMiddleware(next http.Handler) http.Handler {
@@ -77,6 +92,8 @@ func (rw *responseWriter) Unwrap() http.ResponseWriter {
 }
 
 func main() {
+	parseTemplates()
+
 	// Load environment variables from .env file
 	if err := godotenv.Load(); err != nil {
 		slog.Warn("Warning: .env file not found, using system environment variables")
@@ -176,61 +193,152 @@ func homeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// cachedTracks returns the cached tracks. The slice is never changed in place,
-// only replaced, so callers can read it after the lock is released.
-func cachedTracks() []spotifyClient.Track {
-	cacheMu.RLock()
-	defer cacheMu.RUnlock()
-	return tracksCache
+// userIDs maps an access token to its Spotify user ID.
+// Security: the ID is never taken from the client (a cookie can hold any value).
+// The server asks Spotify once per token (tokens change about every hour).
+// ponytail: entries are never removed; fine for a few users, add expiry if many.
+var userIDs sync.Map
+
+func userIDFor(ctx context.Context, accessToken string) (string, error) {
+	if id, ok := userIDs.Load(accessToken); ok {
+		return id.(string), nil
+	}
+	id, err := spotifyClient.FetchCurrentUserID(ctx, accessToken)
+	if err != nil {
+		return "", err
+	}
+	userIDs.Store(accessToken, id)
+	return id, nil
 }
 
-// setCachedTracks replaces the cached tracks.
-func setCachedTracks(tracks []spotifyClient.Track) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	tracksCache = tracks
+// gridData is the data for both templates in grid.html.
+type gridData struct {
+	Start  int
+	Tracks []spotifyClient.Track
+}
+
+// patchGrid replaces the whole grid. Default mode is outer morph: Datastar finds
+// the element with the same id (#songs-grid) and morphs the new HTML into it.
+func patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spotifyClient.Track) error {
+	// Render into a buffer first. A template error then cannot leave half a grid in the stream.
+	var buf bytes.Buffer
+	if err := gridTemplate.Execute(&buf, gridData{Tracks: tracks}); err != nil {
+		return fmt.Errorf("render grid: %w", err)
+	}
+	return sse.PatchElements(buf.String())
+}
+
+// appendCards adds one page of cards at the end of #songs-cards.
+func appendCards(sse *datastar.ServerSentEventGenerator, start int, tracks []spotifyClient.Track) error {
+	var buf bytes.Buffer
+	if err := gridTemplate.ExecuteTemplate(&buf, "cards", gridData{Start: start, Tracks: tracks}); err != nil {
+		return fmt.Errorf("render cards: %w", err)
+	}
+	return sse.PatchElements(buf.String(), datastar.WithSelectorID("songs-cards"), datastar.WithModeAppend())
 }
 
 // gridErrorHTML replaces the grid when loading fails. Same id, so Datastar morphs it in place.
 const gridErrorHTML = `<div id="songs-grid" class="full-grid"><div class="grid-status">Failed to load tracks</div></div>`
 
-// gridHandler sends the track grid as a Datastar SSE patch.
-// The client calls it with data-init="@get('/grid')" on #songs-grid.
-func gridHandler(w http.ResponseWriter, r *http.Request) {
-	tracks := cachedTracks()
-
-	// If cache is empty, fetch tracks
-	if len(tracks) == 0 {
-		accessToken := r.Context().Value(handlers.AccessTokenKey).(string)
-
-		slog.Info("cache empty, fetching tracks from Spotify")
-		fetched, err := spotifyClient.FetchLikedTracks(accessToken)
-		if err != nil {
-			slog.Error("failed to fetch tracks", slog.Any("error", err))
-			// An HTTP error status shows nothing in the page. Send a visible message instead.
-			if err := datastar.NewSSE(w, r).PatchElements(gridErrorHTML); err != nil {
-				slog.Error("sse patch error", slog.Any("error", err))
-			}
-			return
-		}
-
-		setCachedTracks(fetched)
-		tracks = fetched
-		slog.Info("cached tracks", slog.Int("count", len(tracks)))
+// gridFailed logs the error and shows a visible message. An HTTP error status
+// would show nothing in the page.
+func gridFailed(sse *datastar.ServerSentEventGenerator, err error) {
+	slog.Error("grid failed", slog.Any("error", err))
+	if err := sse.PatchElements(gridErrorHTML); err != nil {
+		slog.Error("sse patch error", slog.Any("error", err))
 	}
+}
 
-	// Render into a buffer first. A template error then cannot leave half a grid in the stream.
-	var buf bytes.Buffer
-	if err := gridTemplate.Execute(&buf, tracks); err != nil {
-		slog.Error("template execute error", slog.Any("error", err))
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+// gridHandler sends the track grid over one SSE stream.
+// The client calls it with data-init="@get('/grid')" on #songs-grid.
+//
+//	stored library:  send it at once, then check the version with one small
+//	                 request; if it changed, fetch again and replace the grid.
+//	no library:      fetch pages in parallel; send page 1 as the grid and append
+//	                 the others in order as they arrive.
+func gridHandler(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	ctx := r.Context() // canceled when the browser closes the stream
+	accessToken := ctx.Value(handlers.AccessTokenKey).(string)
+	sse := datastar.NewSSE(w, r, gridCompression)
+
+	userID, err := userIDFor(ctx, accessToken)
+	if err != nil {
+		gridFailed(sse, err)
 		return
 	}
 
-	// Default patch mode is outer morph: Datastar finds the element with the same id
-	// (#songs-grid) and morphs the new HTML into it.
-	if err := datastar.NewSSE(w, r).PatchElements(buf.String()); err != nil {
-		slog.Error("sse patch error", slog.Any("error", err))
+	lib, err := store.Get(userID)
+	if err != nil {
+		// A damaged file is not fatal: fetch again, Put overwrites it.
+		slog.Warn("stored library unreadable, fetching again", slog.Any("error", err))
+		lib = nil
+	}
+
+	if lib != nil {
+		if err := patchGrid(sse, lib.Tracks); err != nil {
+			slog.Error("sse patch error", slog.Any("error", err))
+			return
+		}
+		slog.Info("grid sent from store", "tracks", len(lib.Tracks), "after", time.Since(start))
+
+		version, err := spotifyClient.FetchVersion(ctx, accessToken)
+		if err != nil {
+			// The user already has the stored grid. Try again on the next load.
+			slog.Warn("library version check failed", slog.Any("error", err))
+			return
+		}
+		if version == lib.Version {
+			slog.Info("library unchanged", "after", time.Since(start))
+			return
+		}
+
+		slog.Info("library changed, fetching again", "old", lib.Version, "new", version)
+		tracks, version, err := spotifyClient.FetchLikedTracks(ctx, accessToken, nil)
+		if err != nil {
+			slog.Warn("library refresh failed", slog.Any("error", err))
+			return
+		}
+		saveLibrary(userID, version, tracks)
+		if err := patchGrid(sse, tracks); err != nil {
+			slog.Error("sse patch error", slog.Any("error", err))
+		}
+		return
+	}
+
+	// No stored library (new user): stream pages so the first cards show early.
+	tracks, version, err := spotifyClient.FetchLikedTracks(ctx, accessToken, func(pageStart int, page []spotifyClient.Track) error {
+		if pageStart == 0 {
+			slog.Info("grid first page sent", "after", time.Since(start))
+			return patchGrid(sse, page)
+		}
+		return appendCards(sse, pageStart, page)
+	})
+	if err != nil {
+		gridFailed(sse, err)
+		return
+	}
+	if len(tracks) == 0 {
+		// No page was sent (no liked songs): replace the loading text.
+		if err := patchGrid(sse, nil); err != nil {
+			slog.Error("sse patch error", slog.Any("error", err))
+		}
+	}
+	saveLibrary(userID, version, tracks)
+	slog.Info("grid streamed from Spotify", "tracks", len(tracks), "after", time.Since(start))
+}
+
+// saveLibrary stores a fresh library. A disk error is logged, not returned:
+// memory still has the library, only the restart benefit is lost.
+func saveLibrary(userID string, version spotifyClient.Version, tracks []spotifyClient.Track) {
+	err := store.Put(&trackstore.Library{
+		UserID:    userID,
+		Version:   version,
+		FetchedAt: time.Now().UTC(),
+		Tracks:    tracks,
+	})
+	if err != nil {
+		slog.Error("save library failed", slog.Any("error", err))
 	}
 }
 
@@ -255,14 +363,27 @@ func playHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userID, err := userIDFor(r.Context(), accessToken)
+	if err != nil {
+		slog.Error("resolve user failed", slog.Any("error", err))
+		playFailed(datastar.NewSSE(w, r), err)
+		return
+	}
+	lib, err := store.Get(userID)
+	if err != nil {
+		slog.Error("read library failed", slog.Any("error", err))
+		playFailed(datastar.NewSSE(w, r), err)
+		return
+	}
+
 	// The client sends an index, the server owns the track list. Out of range
 	// (prev on first card, next on last card) is not an error: do nothing.
-	tracks := cachedTracks()
-	if signals.PlayIndex < 0 || signals.PlayIndex >= len(tracks) {
+	// No library yet (first stream still loading) is the same: do nothing.
+	if lib == nil || signals.PlayIndex < 0 || signals.PlayIndex >= len(lib.Tracks) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	trackURI := tracks[signals.PlayIndex].ID
+	trackURI := lib.Tracks[signals.PlayIndex].ID
 
 	if signals.DeviceID == "" {
 		slog.Warn("player not ready, no device id", "track", trackURI)
@@ -281,7 +402,7 @@ func playHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := spotifyClient.PlayTrack(accessToken, signals.DeviceID, trackURI); err != nil {
+	if err := spotifyClient.PlayTrack(r.Context(), accessToken, signals.DeviceID, trackURI); err != nil {
 		slog.Error("playback failed", slog.Any("error", err))
 		playFailed(sse, err)
 		return

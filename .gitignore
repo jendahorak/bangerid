@@ -34,3 +34,6 @@ context/
 
 # Local build output and server logs
 bin/
+
+# Stored libraries (liked songs per user)
+data/

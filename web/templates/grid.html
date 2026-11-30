@@ -1,18 +1,34 @@
-<!-- Root element has the same id as the placeholder in index.html, so Datastar morphs it in place.
+{{/*
+  Two templates in this file:
+    grid.html  the full grid. Outer morph into #songs-grid (same id as the placeholder).
+    cards      only cards. Appended to #songs-cards while later pages still load.
+  Data for both: {Start int, Tracks []Track}. Start is the index of the first
+  track, so data-index stays global when pages arrive in batches.
 
-     Constant number of bindings (roadmap Phase 2.1): the cards are static HTML.
-     Only this root has Datastar attributes, so cost does not grow with the number of tracks.
+  Constant number of bindings (roadmap Phase 2.1): the cards are static HTML.
+  Only the root has Datastar attributes, so cost does not grow with the number of tracks.
 
-     data-on:click: event delegation. A click on any card or button bubbles up to here.
-       pause button          -> toggle the SDK player
-       card / prev / next    -> $playIndex = card index + data-offset, then POST /play
-       /play ignores an index out of range (prev on first card, next on last card).
+  data-on:click: event delegation. A click on any card or button bubbles up to here.
+    pause button          -> toggle the SDK player
+    card / prev / next    -> $playIndex = card index + data-offset, then POST /play
+    /play ignores an index out of range (prev on first card, next on last card).
 
-     data-effect: runs when $currentTrack, $isPaused or $_loadingTrack changes.
-       Statement 1 reads all three signals, so the effect always depends on all three.
-       (A signal read only after ?. is not tracked in a run where ?. stops early.)
-       Then it clears the state classes on the few elements that have them, and sets
-       them on the card whose id is the track URI. O(1) per change, not O(cards). -->
+  data-effect: runs when $currentTrack, $isPaused or $_loadingTrack changes.
+    Statement 1 reads all three signals, so the effect always depends on all three.
+    (A signal read only after ?. is not tracked in a run where ?. stops early.)
+    Then it clears the state classes on the few elements that have them, and sets
+    them on the card whose id is the track URI. O(1) per change, not O(cards).
+*/}}
+{{ define "cards" }}{{ range $i, $t := .Tracks }}
+<div class="song-card" id="{{ $t.ID }}" data-index="{{ add $.Start $i }}">
+    <img src="{{ $t.AlbumImage }}" alt="{{ $t.Name }}" width="64" height="64" loading="lazy" class="album-art" />
+    <div class="playback-controls">
+        <button class="control-btn prev-btn" aria-label="Previous" data-offset="-1"></button>
+        <button class="control-btn pause-btn" aria-label="Pause"></button>
+        <button class="control-btn next-btn" aria-label="Next" data-offset="1"></button>
+    </div>
+</div>
+{{ end }}{{ end }}
 <div
     id="songs-grid"
     class="full-grid"
@@ -25,16 +41,5 @@
         $isPaused && document.getElementById($currentTrack)?.querySelector('.pause-btn').classList.add('is-paused')
     "
 >
-<div class="songs-grid">
-    {{ range $index, $track := . }}
-    <div class="song-card" id="{{ $track.ID }}" data-index="{{ $index }}">
-        <img src="{{ $track.AlbumImage }}" alt="{{ $track.Name }}" loading="lazy" class="album-art" />
-        <div class="playback-controls">
-            <button class="control-btn prev-btn" aria-label="Previous" data-offset="-1"></button>
-            <button class="control-btn pause-btn" aria-label="Pause"></button>
-            <button class="control-btn next-btn" aria-label="Next" data-offset="1"></button>
-        </div>
-    </div>
-    {{ end }}
-</div>
+<div class="songs-grid" id="songs-cards">{{ template "cards" . }}</div>
 </div>

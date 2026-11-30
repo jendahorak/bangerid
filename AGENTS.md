@@ -89,7 +89,8 @@ Primary goal: speed. Every change must keep or improve load time and playback la
 
 - Parse templates once at startup. Never per request.
 - Reuse one `http.Client` for Spotify calls.
-- Do not call the Spotify API when a fresh cache exists.
+- Show stored data first. Check for changes with one small request (`limit=1`). Fetch the full library only when the version changed or no library exists.
+- Liked songs are stored for each user in `internal/trackstore`. Never take the user ID from the client.
 - Images: smallest size (64x64), `loading="lazy"`, fixed width and height.
 - Static and proxied files: long `Cache-Control` with `immutable`.
 - Measure before and after a performance change. Record results in the roadmap.

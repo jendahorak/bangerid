@@ -58,6 +58,21 @@ Reason: each card has 6 Datastar bindings (`data-class` x3, `data-on:click` x3).
 
 ## Phase 3: Persistence
 
+Status: done, with first-load changes from Phase 5 moved here (stream pages, compression, preconnect).
+
+Implemented:
+
+1. `internal/trackstore`: one library for each Spotify user, in memory and in `data/tracks_<userID>.json`. Atomic write (temp file, then rename).
+2. The user ID comes from `GET /v1/me` once for each access token. It never comes from the client.
+3. `/grid` with a stored library: send it at once. Then check `total` and the newest `added_at` (one request, `limit=1`). If they changed, fetch again and replace the grid in the same stream.
+4. `/grid` without a library: fetch pages in parallel (6 at a time). Send page 1 as the grid. Append the other pages in order.
+5. SSE compression for the grid (brotli or gzip).
+6. `preconnect` to `i.scdn.co`. `width` and `height` on `<img>`.
+
+Not implemented: a separate "Refresh" button (step 3 replaces it). Inline first batch in `index.html` (the stored grid is already fast).
+
+Original plan:
+
 1. Store track metadata in `data/tracks.json`.
 2. Load it at startup. Skip the Spotify fetch when the file is less than 24 hours old.
 3. Protect the cache with a `sync.RWMutex`.
@@ -136,3 +151,44 @@ Findings:
 1. Track change is now far below the 16 ms frame limit, also with 5000 tracks.
 2. Insert time still grows with the number of cards. This is DOM and layout work, not Datastar. Phase 5 (batches) spreads it over several frames.
 3. The remaining HTML is about 565 bytes for each card. Most of it is the image URL, the id and the three buttons.
+
+### 2026-11-30: After Phase 3 (store, version check, parallel stream, compression)
+
+Synthetic (Go test with a fake Spotify server, 901 tracks):
+
+| Case | Spotify requests | Grid patches |
+|---|---|---|
+| New user (no library) | `/me` + 19 pages, 6 in parallel | 1 grid + 18 appends, in order |
+| Stored, unchanged | 1 (`limit=1`) | 1 |
+| Stored, changed | 1 + 19 pages | 2 (stored grid, then new grid) |
+
+Warm grid stream: 538 KB plain, 7.9 KB gzip with test data. Test data has identical image URLs, so real data compresses less. Expected: 60 to 80 KB.
+
+Expected with real Spotify latency (about 220 ms for each page, from the Phase 2 log):
+
+| Case | Before | Expected |
+|---|---|---|
+| Restart, stored library: first cards | 4.2 s | less than 100 ms |
+| New user: first cards | 4.2 s | about 300 ms (`/me` + page 1) |
+| New user: all cards | 4.2 s | about 1 s (4 rounds of 6 pages) |
+
+Measured, real session, 902 tracks (server log, 2026-11-30):
+
+| Case | Before (Phase 2) | Measured |
+|---|---|---|
+| New user: first cards sent | 4.19 s | 394 ms |
+| New user: all cards sent | 4.19 s | 1.05 s |
+| Stored: grid sent | 72 ms (memory only, lost on restart) | 27 to 51 ms |
+| Stored: version check done | not done | 123 to 167 ms (grid already visible) |
+| `/play` | 116 to 222 ms | 108 to 347 ms (Spotify API) |
+
+Stored library file: 160 KB for 902 tracks.
+
+Restart with a stored library (disk read path), measured:
+
+| Load after restart | Grid sent |
+|---|---|
+| First | 201 ms (includes `GET /v1/me`: the token to user ID map is in memory only) |
+| Next | 31 to 46 ms |
+
+No full fetch after the restart: the log shows `grid sent from store`, then `library unchanged`.
