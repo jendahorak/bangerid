@@ -27,7 +27,7 @@
   the new DOM. O(1) per change, not O(cards).
 */}}
 {{ define "cards" }}{{ range .Tracks }}
-<div class="song-card{{ if .Unplayable }} is-unplayable{{ end }}" id="{{ .ID }}" title="{{ .Name }}&#10;{{ .Artist }}{{ if .Unplayable }}&#10;Not available ({{ .Restriction }}){{ end }}">
+<div class="song-card{{ if .Unplayable }} is-unplayable{{ end }}{{ if index $.Background .ID }} is-mosaic-background{{ end }}" id="{{ .ID }}" title="{{ .Name }}&#10;{{ .Artist }}{{ if .Unplayable }}&#10;Not available ({{ .Restriction }}){{ end }}">
     {{/* Image straight from the Spotify CDN. The background is the average cover
          color (computed on the server), visible until the image paints. */}}
     <img src="{{ .AlbumImage }}" alt="{{ .Name }}" width="64" height="64" loading="lazy" class="album-art"{{ with covercolor .AlbumImage }} style="background-color: {{ . }}"{{ end }} />

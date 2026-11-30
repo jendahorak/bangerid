@@ -26,6 +26,8 @@
          playTrack     ID of the track to play; the server checks it is in the library
          sort          grid order (added, artist, name, color); the server keeps it in a cookie
          showUnplayable show tracks that are not available in the user's country (default off)
+         cols, rows    first screen in tiles (columns of at least 64 px), for the rings and
+                       wheel orders; set before the first /grid request and on resize
          currentTrack  stable URI of the playing track (from the SDK)
          isPaused      SDK pause state
          _loadingTrack local only: URI of a clicked track until the SDK confirms
@@ -43,11 +45,18 @@
          Esc = close the menu, then the panel. The keys click the quadrant buttons,
          so the play logic exists in one place. Ignored in form fields. -->
     <body
-        data-signals="{deviceId: '', playTrack: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}}"
+        data-signals="{deviceId: '', playTrack: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}}"
         data-on:player-ready__window="$deviceId = evt.detail.deviceId"
         data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''"
         data-class:no-dim-unplayable="!$_dimUnplayable"
-        data-on:resize__window__debounce.100ms="$_layout++"
+        data-on:resize__window__debounce.100ms="
+            return (() => {
+                $_layout++;
+                $cols = Math.max(3, Math.floor(window.innerWidth / 64));
+                $rows = Math.max(3, Math.floor(window.innerHeight / (window.innerWidth / $cols)));
+                if ($sort === 'rings' || $sort === 'wheel' || $sort === 'word') @get('/grid');
+            })()
+        "
         data-on:keydown__window="
             return (() => {
                 if (evt.target.closest?.('input, textarea, select, button')) return;
@@ -85,6 +94,9 @@
                 <button class="menu-item" data-class:is-active="$sort === 'artist'" data-on:click="$sort = 'artist'; @get('/grid')">Artist</button>
                 <button class="menu-item" data-class:is-active="$sort === 'name'" data-on:click="$sort = 'name'; @get('/grid')">Title</button>
                 <button class="menu-item" data-class:is-active="$sort === 'color'" data-on:click="$sort = 'color'; @get('/grid')">Color</button>
+                <button class="menu-item" data-class:is-active="$sort === 'rings'" data-on:click="$sort = 'rings'; @get('/grid')">Color rings</button>
+                <button class="menu-item" data-class:is-active="$sort === 'wheel'" data-on:click="$sort = 'wheel'; @get('/grid')">Color wheel</button>
+                <button class="menu-item" data-class:is-active="$sort === 'word'" data-on:click="$sort = 'word'; @get('/grid')">Barborka</button>
                 <div class="menu-label menu-section">Show</div>
                 <button class="menu-item" data-class:is-active="$showUnplayable" data-on:click="$showUnplayable = !$showUnplayable; @get('/grid')">Unavailable tracks</button>
                 <!-- Sub-option of "Unavailable tracks": shown only while that is on. -->
@@ -96,7 +108,15 @@
         <main class="main-content">
             <!-- data-init runs @get('/grid') once when Datastar sees this element.
                  The SSE response replaces this element (same id). -->
-            <div id="songs-grid" class="full-grid" data-init="@get('/grid')"></div>
+            <div
+                id="songs-grid"
+                class="full-grid"
+                data-init="
+                    $cols = Math.max(3, Math.floor(window.innerWidth / 64));
+                    $rows = Math.max(3, Math.floor(window.innerHeight / (window.innerWidth / $cols)));
+                    @get('/grid')
+                "
+            ></div>
         </main>
         {{ else }}
         <a class="login-link" href="/login">Log in with Spotify</a>

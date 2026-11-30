@@ -23,6 +23,7 @@ const (
 // gridView is how the user wants to see the grid: order and filter.
 type gridView struct {
 	Order          string
+	Cols, Rows     int  // first screen in tiles, for the shape orders (from the client)
 	ShowUnplayable bool // false (default): tracks not available in the user's market are hidden
 }
 
@@ -50,7 +51,7 @@ func (v gridView) filter(tracks []spotify.Track) []spotify.Track {
 // The value comes from the client (signal or cookie): allowlist it.
 func ValidSort(order string) string {
 	switch order {
-	case SortArtist, SortName, SortColor:
+	case SortArtist, SortName, SortColor, SortRings, SortWheel, SortWord:
 		return order
 	}
 	return SortAdded
@@ -79,11 +80,19 @@ func DimUnplayableFromCookie(r *http.Request) bool {
 }
 
 func setViewCookies(w http.ResponseWriter, v gridView) {
+	// The word mosaic is a one-off view: it is not kept, so a reload starts
+	// with the last normal order (default: recently added).
+	if v.Order == SortWord {
+		v.Order = ""
+	}
 	show := "0"
 	if v.ShowUnplayable {
 		show = "1"
 	}
 	for name, value := range map[string]string{sortCookie: v.Order, showUnplayableCookie: show} {
+		if value == "" {
+			continue // keep the cookie as it is
+		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
 			Value:    value,
@@ -93,6 +102,19 @@ func setViewCookies(w http.ResponseWriter, v gridView) {
 			MaxAge:   60 * 60 * 24 * 365,
 		})
 	}
+}
+
+// arrange returns the tracks in display order for the view: a shape order
+// places them by color around the screen center, the others are sorts.
+// background is set only by the word order: IDs of tiles the template dims.
+func (v gridView) arrange(tracks []spotify.Track, colors *covercolors.Store) (out []spotify.Track, background map[string]bool) {
+	switch v.Order {
+	case SortWord:
+		return wordTracks(tracks, v.Cols, v.Rows, colors)
+	case SortRings, SortWheel:
+		return shapeTracks(tracks, v.Order, v.Cols, v.Rows, colors), nil
+	}
+	return sortTracks(tracks, v.Order, colors), nil
 }
 
 // sortTracks returns the tracks in the given order. It sorts a copy: the stored

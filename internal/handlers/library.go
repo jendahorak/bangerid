@@ -47,7 +47,8 @@ func ParseGridTemplate(path string, colors *covercolors.Store) (*template.Templa
 
 // gridData is the data for both templates in grid.html.
 type gridData struct {
-	Tracks []spotify.Track
+	Tracks     []spotify.Track
+	Background map[string]bool // word order: tile IDs to dim (nil otherwise)
 }
 
 func (l *Library) userIDFor(ctx context.Context, accessToken string) (string, error) {
@@ -82,7 +83,8 @@ func (l *Library) warmCoverColors(tracks []spotify.Track) {
 func (l *Library) patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView) error {
 	// Render into a buffer first. A template error then cannot leave half a grid in the stream.
 	var buf bytes.Buffer
-	if err := l.GridTemplate.Execute(&buf, gridData{Tracks: sortTracks(v.filter(tracks), v.Order, l.Colors)}); err != nil {
+	arranged, background := v.arrange(v.filter(tracks), l.Colors)
+	if err := l.GridTemplate.Execute(&buf, gridData{Tracks: arranged, Background: background}); err != nil {
 		return fmt.Errorf("render grid: %w", err)
 	}
 	if err := sse.PatchElements(buf.String()); err != nil {
@@ -136,11 +138,13 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 	var signals struct {
 		Sort           string `json:"sort"`
 		ShowUnplayable bool   `json:"showUnplayable"`
+		Cols           int    `json:"cols"`
+		Rows           int    `json:"rows"`
 	}
 	if err := datastar.ReadSignals(r, &signals); err != nil {
 		slog.Warn("invalid grid signals", slog.Any("error", err))
 	}
-	view := gridView{Order: ValidSort(signals.Sort), ShowUnplayable: signals.ShowUnplayable}
+	view := gridView{Order: ValidSort(signals.Sort), ShowUnplayable: signals.ShowUnplayable, Cols: signals.Cols, Rows: signals.Rows}
 	setViewCookies(w, view)
 	sse := datastar.NewSSE(w, r, gridCompression)
 

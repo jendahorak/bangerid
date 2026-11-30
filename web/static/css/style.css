@@ -267,6 +267,12 @@ body {
     opacity: 1;
 }
 
+/* Word mosaic: the background tiles of the first screen are dimmed, so the
+   letter tiles (the brightest covers) stand out. */
+.song-card.is-mosaic-background .album-art {
+    filter: grayscale(1) brightness(0.35);
+}
+
 /* Playing state: the ring pulses from yellow to amber. No reduced-motion rule:
    these play even when the system asks for reduced motion (owner's choice). */
 .song-card.is-playing .album-art {
