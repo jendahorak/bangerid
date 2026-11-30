@@ -30,6 +30,8 @@ Known bottlenecks in the current code:
 
 ## Phase 2: Datastar Migration
 
+Status: done (commits `4a9f909`, `c21346a`). Results are in "Measurement Results". Follow-up: Phase 2.1.
+
 Reference: `resources/datastar_v1.0.5_docs.md`. Versions: client `v1.0.5`, Go SDK `v1.2.2`.
 
 1. Parse all templates once at startup.
@@ -42,6 +44,15 @@ Reference: `resources/datastar_v1.0.5_docs.md`. Versions: client `v1.0.5`, Go SD
 8. Prev and next buttons: `data-on:click` with a signal for the current index.
 9. Loading state: `data-show` on a loading signal.
 10. Remove the HTMX script tag.
+
+## Phase 2.1: Constant Number of Bindings
+
+Reason: each card has 6 Datastar bindings (`data-class` x3, `data-on:click` x3). Bind time and track-change time grow linearly with the number of tracks (see "Measurement Results").
+
+1. One `data-on:click` on the grid root. Read the card index from `evt.target.closest(...)` (event delegation).
+2. One `data-effect` on the grid root for `$currentTrack`, `$isPaused` and `$_loadingTrack`. It removes the class from the old card and adds it to the new card by element id. Cost does not depend on the number of cards.
+3. Cards keep only static HTML: `id`, `data-index`, image, buttons.
+4. Expected: smaller HTML (less than 300 bytes for each card), bind time near 0, track change less than 1 ms.
 
 ## Phase 3: Persistence
 
@@ -74,3 +85,37 @@ Measure before and after each phase:
 - Server: `slog` duration for each request (exists in `loggingMiddleware`).
 - Browser: DevTools Network and Performance panels, Lighthouse.
 - Record the results in this file.
+
+## Measurement Results
+
+### 2026-11-27: After Phase 2 (Datastar, 6 bindings for each card)
+
+Server, real session, 901 tracks (`slog` request duration):
+
+| Request | Time |
+|---|---|
+| `/` | 1 ms |
+| `/grid` cold (Spotify fetch, 19 pages in sequence) | 4.19 s |
+| `/grid` warm (memory cache) | 72 ms |
+| `/play` | 116 to 222 ms (mostly the Spotify API call) |
+
+Server, synthetic (`html/template` render of `grid.html`, average of 20 runs):
+
+| Tracks | Render | HTML size |
+|---|---|---|
+| 901 | 9 ms | 1.20 MB (1.3 KB for each card) |
+| 5000 | 44 ms | 6.65 MB |
+
+Browser, synthetic (headless Edge, no GPU, 3 runs, Datastar v1.0.5):
+
+| Tracks | Insert + bind + paint | Track change avg / max |
+|---|---|---|
+| 901 | 198 to 576 ms | 8 to 19 ms / 10 to 27 ms |
+| 5000 | 2.0 to 2.8 s | 92 to 124 ms / 106 to 189 ms |
+
+Findings:
+
+1. Cold start (4.19 s) is the largest cost. Phase 3 (disk cache, parallel page fetch) removes it.
+2. Track change is at the 16 ms frame limit with 901 tracks and grows linearly. Phase 2.1 fixes it.
+3. The HTML is 1.2 MB without compression. Phase 2.1 makes it smaller. Phase 5 adds gzip or brotli.
+4. `/play` time is almost all the Spotify API call. Full click-to-audio time is not measured yet (needs DevTools in a logged-in session).
