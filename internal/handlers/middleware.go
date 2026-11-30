@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"log"
 	"log/slog"
 	"net/http"
 	"time"
@@ -38,7 +37,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 			accessCookie, err := r.Cookie("spotify_access_token")
 			if err != nil {
 				// No access token - redirect to login
-				log.Println("No access token found, redirecting to login")
+				slog.Info("no access token, redirecting to login", "path", r.URL.Path)
 				redirectToLogin(w, r)
 				return
 			}
@@ -62,7 +61,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 				refreshCookie, err := r.Cookie("spotify_refresh_token")
 				if err != nil {
 					// No refresh token - redirect to login
-					log.Println("Token expired and no refresh token, redirecting to login")
+					slog.Info("token expired and no refresh token, redirecting to login", "path", r.URL.Path)
 					redirectToLogin(w, r)
 					return
 				}
@@ -76,7 +75,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 				tokenSource := oauthConfig.TokenSource(r.Context(), token)
 				newToken, err := tokenSource.Token()
 				if err != nil {
-					log.Printf("Failed to refresh token: %v", err)
+					slog.Warn("token refresh failed, redirecting to login", slog.Any("error", err))
 					redirectToLogin(w, r)
 					return
 				}
@@ -116,7 +115,7 @@ func RequireAuth(oauthConfig *oauth2.Config) func(http.HandlerFunc) http.Handler
 					})
 				}
 
-				log.Println("Token refreshed successfully")
+				slog.Info("token refreshed")
 				accessCookie.Value = newToken.AccessToken
 			}
 

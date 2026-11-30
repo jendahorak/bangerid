@@ -1,4 +1,4 @@
-package main
+package handlers
 
 import (
 	"context"
@@ -14,8 +14,7 @@ import (
 	"testing"
 
 	"github.com/jendahorak/bangerid/internal/covercolors"
-	"github.com/jendahorak/bangerid/internal/handlers"
-	spotifyClient "github.com/jendahorak/bangerid/internal/spotify"
+	"github.com/jendahorak/bangerid/internal/spotify"
 	"github.com/jendahorak/bangerid/internal/trackstore"
 )
 
@@ -54,22 +53,19 @@ func fakeSpotify(total *int32, fullPages *int32) *httptest.Server {
 }
 
 func TestCardUsesCDNAndColor(t *testing.T) {
-	t.Chdir("../..")
-	parseTemplates()
-
 	known := "https://i.scdn.co/image/ab67616d00004851bbbb"
 	path := filepath.Join(t.TempDir(), "cover_colors.json")
 	if err := os.WriteFile(path, []byte(`{"`+known+`":"#123456"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	coverColors = covercolors.New(path)
+	lib := newTestLibrary(t, covercolors.New(path))
 
 	var buf strings.Builder
-	data := gridData{Tracks: []spotifyClient.Track{
+	data := gridData{Tracks: []spotify.Track{
 		{ID: "spotify:track:1", AlbumImage: known},
 		{ID: "spotify:track:2", AlbumImage: "https://i.scdn.co/image/ab67616d00004851cccc"},
 	}}
-	if err := gridTemplate.ExecuteTemplate(&buf, "cards", data); err != nil {
+	if err := lib.GridTemplate.ExecuteTemplate(&buf, "cards", data); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -81,30 +77,37 @@ func TestCardUsesCDNAndColor(t *testing.T) {
 	}
 }
 
-func requestGrid(t *testing.T, encoding string) *httptest.ResponseRecorder {
+// newTestLibrary returns a Library with a temp store and the real grid template.
+func newTestLibrary(t *testing.T, colors *covercolors.Store) *Library {
+	t.Helper()
+	tpl, err := ParseGridTemplate("../../web/templates/grid.html", colors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Library{Store: trackstore.New(t.TempDir()), Colors: colors, GridTemplate: tpl}
+}
+
+func requestGrid(t *testing.T, lib *Library, encoding string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/grid", nil)
 	if encoding != "" {
 		req.Header.Set("Accept-Encoding", encoding)
 	}
-	req = req.WithContext(context.WithValue(req.Context(), handlers.AccessTokenKey, "token"))
+	req = req.WithContext(context.WithValue(req.Context(), AccessTokenKey, "token"))
 	rec := httptest.NewRecorder()
-	gridHandler(rec, req)
+	lib.Grid(rec, req)
 	return rec
 }
 
 func TestGridColdStreamThenStoreThenRefresh(t *testing.T) {
-	t.Chdir("../..") // templates use paths relative to the repo root
-	parseTemplates()
-
 	total, fullPages := int32(901), int32(0)
 	srv := fakeSpotify(&total, &fullPages)
 	defer srv.Close()
-	spotifyClient.APIBaseURL = srv.URL
-	store = trackstore.New(t.TempDir())
+	spotify.APIBaseURL = srv.URL
+	lib := newTestLibrary(t, covercolors.New(filepath.Join(t.TempDir(), "colors.json")))
 
 	// 1. Cold: page 1 as the grid (outer morph), the rest appended in order.
-	body := requestGrid(t, "").Body.String()
+	body := requestGrid(t, lib, "").Body.String()
 	events := strings.Count(body, "event: datastar-patch-elements")
 	appends := strings.Count(body, "data: mode append")
 	if events != 19 || appends != 18 {
@@ -119,7 +122,7 @@ func TestGridColdStreamThenStoreThenRefresh(t *testing.T) {
 	coldPages := atomic.LoadInt32(&fullPages)
 
 	// 2. Stored and unchanged: one grid patch, no full-page requests.
-	body = requestGrid(t, "").Body.String()
+	body = requestGrid(t, lib, "").Body.String()
 	if n := strings.Count(body, "event: datastar-patch-elements"); n != 1 {
 		t.Fatalf("warm: %d patch events, want 1", n)
 	}
@@ -129,14 +132,14 @@ func TestGridColdStreamThenStoreThenRefresh(t *testing.T) {
 
 	// 3. Library changed (one song added): stored grid first, then the new grid.
 	atomic.StoreInt32(&total, 902)
-	body = requestGrid(t, "").Body.String()
+	body = requestGrid(t, lib, "").Body.String()
 	if n := strings.Count(body, "event: datastar-patch-elements"); n != 2 || !strings.Contains(body, `data-index="901"`) {
 		t.Fatalf("changed: %d patch events or missing new card", n)
 	}
 
 	// 4. Compression when the client accepts gzip.
-	plain := requestGrid(t, "").Body.Len()
-	gz := requestGrid(t, "gzip")
+	plain := requestGrid(t, lib, "").Body.Len()
+	gz := requestGrid(t, lib, "gzip")
 	if enc := gz.Header().Get("Content-Encoding"); enc != "gzip" {
 		t.Fatalf("Content-Encoding %q, want gzip", enc)
 	}

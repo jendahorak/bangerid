@@ -141,7 +141,7 @@ func CallbackHandler(oauthConfig *oauth2.Config) http.HandlerFunc {
 				Value:    token.RefreshToken,
 				Path:     "/",
 				HttpOnly: true,
-				Secure:   false,                 // Set to false for local dev
+				Secure:   false, // Set to false for local dev
 				SameSite: http.SameSiteLaxMode,
 				MaxAge:   60 * 60 * 24 * 30, // 30 days
 			})
