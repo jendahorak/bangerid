@@ -81,6 +81,23 @@ Original plan:
 
 ## Phase 4: Image Proxy and BlurHash
 
+Status: reduced to placeholder colors. The image proxy was built, measured and removed.
+
+Implemented:
+
+1. `internal/covercolors`: a background warm-up after each `/grid` fetches each new cover once (6 at a time), computes the average color, and drops the image bytes. Only `https://i.scdn.co/image/` URLs are fetched.
+2. Colors are stored in `data/cover_colors.json` (about 50 KB for 900 covers), keyed by cover URL. Cover URLs are content-addressed, so a color never goes stale.
+3. The grid sets the color as `background-color` on `<img>`. The image `src` stays the Spotify CDN URL.
+
+Decisions:
+
+- No image proxy. The Spotify CDN has edge servers near each user, HTTP/2 or HTTP/3, and the browser already caches the content-addressed URLs. A first request through the proxy took 449 ms (CDN fetch plus disk write). The proxy also cost about 5 MB of disk for each user and outgoing bandwidth.
+- No WebP. Go has no WebP encoder; lossy WebP needs cgo. Not needed without a proxy.
+- No BlurHash. It needs a JavaScript decoder and a `<canvas>` for each card (a per-item cost, see Phase 2.1). On a 64 px tile, the average color looks almost the same and needs no JavaScript.
+- No fade-in. It needs a listener for each image.
+
+Original plan:
+
 1. `/img-proxy/{id}`: fetch the 64x64 image, convert to WebP, write to `data/images/`.
 2. On a cache hit, serve from disk with `Cache-Control: public, max-age=31536000, immutable`.
 3. On the first fetch, generate a BlurHash string and store it with the track metadata.
@@ -91,7 +108,7 @@ Original plan:
 
 1. Render the first batch of cards in the initial HTML response.
 2. Stream the remaining cards in batches of 50 with `sse.PatchElements` and `datastar.WithModeAppend()`.
-3. Enable HTTP/2 (TLS required) for parallel image requests.
+3. ~~Enable HTTP/2 for parallel image requests.~~ Not needed: images come from the Spotify CDN, which already uses HTTP/2 or HTTP/3.
 4. Add long `Cache-Control` headers and versioned file names for static assets.
 5. Enable gzip or brotli for HTML and SSE.
 

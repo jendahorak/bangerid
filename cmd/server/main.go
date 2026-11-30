@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jendahorak/bangerid/internal/covercolors"
 	"github.com/jendahorak/bangerid/internal/handlers"
 	spotifyClient "github.com/jendahorak/bangerid/internal/spotify"
 	"github.com/jendahorak/bangerid/internal/trackstore"
@@ -25,6 +26,8 @@ var (
 
 	// Liked songs for each user: memory first, JSON file in data/ after a restart.
 	store = trackstore.New("data")
+	// Average cover colors, shown until each image paints. Images stay on the Spotify CDN.
+	coverColors = covercolors.New("data/cover_colors.json")
 
 	// Parsed once at startup by parseTemplates.
 	indexTemplate *template.Template
@@ -40,10 +43,25 @@ var (
 // is broken. Paths are relative to the repo root (the working directory).
 func parseTemplates() {
 	indexTemplate = template.Must(template.ParseFiles("web/templates/index.html"))
-	// "add" computes the global card index: page start + index in page.
 	gridTemplate = template.Must(template.New("grid.html").
-		Funcs(template.FuncMap{"add": func(a, b int) int { return a + b }}).
+		Funcs(template.FuncMap{
+			// Global card index: page start + index in page.
+			"add": func(a, b int) int { return a + b },
+			// Average cover color, shown until the image paints. "" if not known yet.
+			// Closure, not a method value: it reads coverColors at render time.
+			"covercolor": func(url string) string { return coverColors.Color(url) },
+		}).
 		ParseFiles("web/templates/grid.html"))
+}
+
+// warmCoverColors computes the missing cover colors in the background, so the
+// next grid render has them.
+func warmCoverColors(tracks []spotifyClient.Track) {
+	urls := make([]string, len(tracks))
+	for i, t := range tracks {
+		urls[i] = t.AlbumImage
+	}
+	coverColors.Warm(urls)
 }
 
 // loggingMiddleware wraps an HTTP handler and logs each request
@@ -281,6 +299,7 @@ func gridHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slog.Info("grid sent from store", "tracks", len(lib.Tracks), "after", time.Since(start))
+		warmCoverColors(lib.Tracks)
 
 		version, err := spotifyClient.FetchVersion(ctx, accessToken)
 		if err != nil {
@@ -300,6 +319,7 @@ func gridHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		saveLibrary(userID, version, tracks)
+		warmCoverColors(tracks)
 		if err := patchGrid(sse, tracks); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 		}
@@ -325,6 +345,7 @@ func gridHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	saveLibrary(userID, version, tracks)
+	warmCoverColors(tracks)
 	slog.Info("grid streamed from Spotify", "tracks", len(tracks), "after", time.Since(start))
 }
 

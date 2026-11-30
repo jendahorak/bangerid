@@ -21,7 +21,9 @@
 */}}
 {{ define "cards" }}{{ range $i, $t := .Tracks }}
 <div class="song-card" id="{{ $t.ID }}" data-index="{{ add $.Start $i }}">
-    <img src="{{ $t.AlbumImage }}" alt="{{ $t.Name }}" width="64" height="64" loading="lazy" class="album-art" />
+    {{/* Image straight from the Spotify CDN. The background is the average cover
+         color (computed on the server), visible until the image paints. */}}
+    <img src="{{ $t.AlbumImage }}" alt="{{ $t.Name }}" width="64" height="64" loading="lazy" class="album-art"{{ with covercolor $t.AlbumImage }} style="background-color: {{ . }}"{{ end }} />
     <div class="playback-controls">
         <button class="control-btn prev-btn" aria-label="Previous" data-offset="-1"></button>
         <button class="control-btn pause-btn" aria-label="Pause"></button>

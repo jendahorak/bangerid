@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jendahorak/bangerid/internal/covercolors"
 	"github.com/jendahorak/bangerid/internal/handlers"
 	spotifyClient "github.com/jendahorak/bangerid/internal/spotify"
 	"github.com/jendahorak/bangerid/internal/trackstore"
@@ -48,6 +51,34 @@ func fakeSpotify(total *int32, fullPages *int32) *httptest.Server {
 		}
 		json.NewEncoder(w).Encode(resp)
 	}))
+}
+
+func TestCardUsesCDNAndColor(t *testing.T) {
+	t.Chdir("../..")
+	parseTemplates()
+
+	known := "https://i.scdn.co/image/ab67616d00004851bbbb"
+	path := filepath.Join(t.TempDir(), "cover_colors.json")
+	if err := os.WriteFile(path, []byte(`{"`+known+`":"#123456"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	coverColors = covercolors.New(path)
+
+	var buf strings.Builder
+	data := gridData{Tracks: []spotifyClient.Track{
+		{ID: "spotify:track:1", AlbumImage: known},
+		{ID: "spotify:track:2", AlbumImage: "https://i.scdn.co/image/ab67616d00004851cccc"},
+	}}
+	if err := gridTemplate.ExecuteTemplate(&buf, "cards", data); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `src="`+known+`"`) {
+		t.Fatalf("image src is not the CDN URL: %s", out)
+	}
+	if strings.Count(out, `style="background-color: #123456"`) != 1 || strings.Count(out, "background-color") != 1 {
+		t.Fatalf("want exactly one color (known cover only), got: %s", out)
+	}
 }
 
 func requestGrid(t *testing.T, encoding string) *httptest.ResponseRecorder {
