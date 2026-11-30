@@ -18,7 +18,20 @@ window.onSpotifyWebPlaybackSDKReady = () => {
 
   window.spotifyPlayer = new Spotify.Player({
     name: "Bangerid Web Player",
-    getOAuthToken: (cb) => {
+    // The SDK calls this whenever it needs a token, also after the first one
+    // expires (about 1 hour). /token returns a valid one (refreshed by the
+    // server if needed). Fallback: the token from page load.
+    getOAuthToken: async (cb) => {
+      try {
+        const res = await fetch("/token", { headers: { Accept: "application/json" } });
+        if (res.ok) {
+          cb((await res.json()).accessToken);
+          return;
+        }
+        console.warn("token request failed", res.status);
+      } catch (err) {
+        console.warn("token request failed", err);
+      }
       cb(token);
     },
     volume: 0.5,

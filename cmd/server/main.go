@@ -106,7 +106,7 @@ func main() {
 	})))
 
 	// Home page - serves the main HTML template
-	http.HandleFunc("/", homeHandler)
+	http.HandleFunc("/", homeHandler(oauthConfig))
 
 	// OAuth routes
 	http.HandleFunc("/login", handlers.LoginHandler(oauthConfig))
@@ -115,6 +115,9 @@ func main() {
 	// Grid (SSE) and playback
 	http.HandleFunc("/grid", handlers.RequireAuth(oauthConfig)(library.Grid))
 	http.HandleFunc("/play", handlers.RequireAuth(oauthConfig)(library.Play))
+
+	// Fresh access token for the Web Playback SDK (refreshed if needed)
+	http.HandleFunc("/token", handlers.RequireAuth(oauthConfig)(handlers.TokenHandler))
 
 	http.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{
@@ -141,39 +144,36 @@ func main() {
 	}
 }
 
-// homeHandler serves the main index.html template
-func homeHandler(w http.ResponseWriter, r *http.Request) {
-	// Only serve index.html on the root path
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
+// homeHandler serves the main index.html template. The user counts as logged
+// in when a valid access token exists or can be refreshed (handlers.AccessToken),
+// so a returning user whose access cookie expired does not see the login link.
+func homeHandler(oauthConfig *oauth2.Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Only serve index.html on the root path
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
 
-	// Retrieve the token cookie to pass to the frontend
-	cookie, err := r.Cookie("spotify_access_token")
-	var token string
-	loggedIn := err == nil
-	if loggedIn {
-		token = cookie.Value
-	}
+		token, err := handlers.AccessToken(oauthConfig, w, r)
+		data := struct {
+			LoggedIn       bool
+			Token          string
+			Sort           string // initial $sort signal: the order the user chose last time
+			ShowUnplayable bool   // initial $showUnplayable signal
+			DimUnplayable  bool   // initial $_dimUnplayable signal
+		}{
+			LoggedIn:       err == nil,
+			Token:          token,
+			Sort:           handlers.SortFromCookie(r),
+			ShowUnplayable: handlers.ShowUnplayableFromCookie(r),
+			DimUnplayable:  handlers.DimUnplayableFromCookie(r),
+		}
 
-	data := struct {
-		LoggedIn       bool
-		Token          string
-		Sort           string // initial $sort signal: the order the user chose last time
-		ShowUnplayable bool   // initial $showUnplayable signal
-		DimUnplayable  bool   // initial $_dimUnplayable signal
-	}{
-		LoggedIn:       loggedIn,
-		Token:          token,
-		Sort:           handlers.SortFromCookie(r),
-		ShowUnplayable: handlers.ShowUnplayableFromCookie(r),
-		DimUnplayable:  handlers.DimUnplayableFromCookie(r),
-	}
-
-	if err := indexTemplate.Execute(w, data); err != nil {
-		slog.Error("template execute error", slog.Any("error", err))
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
+		if err := indexTemplate.Execute(w, data); err != nil {
+			slog.Error("template execute error", slog.Any("error", err))
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
 	}
 }
