@@ -97,7 +97,11 @@ func (l *Library) appendCards(sse *datastar.ServerSentEventGenerator, tracks []s
 	if err := l.GridTemplate.ExecuteTemplate(&buf, "cards", gridData{Tracks: v.filter(tracks)}); err != nil {
 		return fmt.Errorf("render cards: %w", err)
 	}
-	return sse.PatchElements(buf.String(), datastar.WithSelectorID("songs-cards"), datastar.WithModeAppend())
+	if err := sse.PatchElements(buf.String(), datastar.WithSelectorID("songs-cards"), datastar.WithModeAppend()); err != nil {
+		return err
+	}
+	// $_layout changes, so the stream-in effect flips the new visible tiles.
+	return sse.MarshalAndPatchSignals(map[string]int64{"_layout": time.Now().UnixMicro()})
 }
 
 // gridErrorHTML replaces the grid when loading fails. Same id, so Datastar morphs it in place.

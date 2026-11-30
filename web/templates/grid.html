@@ -95,7 +95,36 @@
         })()
     "
 >
-<div class="songs-grid" id="songs-cards">{{ template "cards" . }}</div>
+{{/* Stream-in effect: runs after each grid patch and each appended page ($_layout).
+     A tile is new if this DOM node was never seen (npSeen is a JS property, so it
+     survives a morph: a sort reuses the nodes and does not flip them again).
+     Only visible new tiles flip, with a delay that grows with the distance from the
+     screen center. All reads first, then all writes: one layout, not one per tile.
+     DOM order is row order, so the loop stops measuring below the screen. */}}
+<div
+    class="songs-grid"
+    id="songs-cards"
+    data-effect="
+        return (() => {
+            $_layout;
+            const vw = window.innerWidth, vh = window.innerHeight, fresh = [];
+            let below = false;
+            for (const c of el.children) {
+                if (c.npSeen) continue;
+                c.npSeen = true;
+                if (below) continue;
+                const r = c.getBoundingClientRect();
+                if (r.top > vh) { below = true; continue; }
+                if (r.bottom >= 0) fresh.push([c, r]);
+            }
+            for (const [c, r] of fresh) {
+                const d = Math.hypot(r.left + r.width / 2 - vw / 2, r.top + r.height / 2 - vh / 2);
+                c.style.setProperty('--enter-delay', Math.round(d / r.width * 90) + 'ms');
+                c.classList.add('is-entering');
+            }
+        })()
+    "
+>{{ template "cards" . }}</div>
 
 {{/* Quadrant over the playing card, shown on hover by CSS: pause | expand / prev | next.
      data-ignore-morph on both overlays: a full grid patch (sort, refresh) does not
