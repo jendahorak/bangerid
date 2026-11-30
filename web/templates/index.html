@@ -5,6 +5,10 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Bangerid - Spotify Liked Songs</title>
         <link rel="stylesheet" href="/static/css/style.css" />
+        <!-- Start the font downloads now, not after the CSS is parsed.
+             crossorigin is required for font preloads, also on the same origin. -->
+        <link rel="preload" href="/static/fonts/oswald-latin.woff2" as="font" type="font/woff2" crossorigin />
+        <link rel="preload" href="/static/fonts/pacifico-latin.woff2" as="font" type="font/woff2" crossorigin />
         <!-- Empty icon: the browser does not request /favicon.ico (a 404 on every load). -->
         <link rel="icon" href="data:," />
         <!-- Open the connection to the image CDN (DNS + TCP + TLS) while the grid
@@ -23,13 +27,43 @@
          currentTrack  stable URI of the playing track (from the SDK)
          isPaused      SDK pause state
          _loadingTrack local only: URI of a clicked track until the SDK confirms
+         _expanded     local only: the now-playing panel is open
+         _cover        local only: 300 px cover of the playing track (from the SDK)
+         _layout       local only: changes on window resize, so the grid effect places
+                       the overlays again
          app.js dispatches player-ready and player-state window events. The listeners
-         below copy their data into signals. The SDK code does not need to know Datastar. -->
+         below copy their data into signals. The SDK code does not need to know Datastar.
+
+         Keyboard: Space = pause, Left / Right = previous / next, Esc = close panel.
+         Ignored while typing in a field. Space on a focused button already clicks it. -->
     <body
-        data-signals="{deviceId: '', playIndex: -1, currentTrack: '', isPaused: true, _loadingTrack: ''}"
+        data-signals="{deviceId: '', playIndex: -1, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: ''}"
         data-on:player-ready__window="$deviceId = evt.detail.deviceId"
-        data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_loadingTrack = ''"
-    >        <header class="site-header">
+        data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''"
+        data-on:resize__window__debounce.100ms="$_layout++"
+        data-on:keydown__window="
+            return (() => {
+                if (evt.target.closest?.('input, textarea, button')) return;
+                if (evt.key === 'Escape') { $_expanded = false; return; }
+                if (evt.key === ' ') { evt.preventDefault(); window.spotifyPlayer?.togglePlay(); return; }
+                const i = +(document.getElementById($currentTrack)?.dataset.index ?? -1);
+                const step = evt.key === 'ArrowRight' ? 1 : evt.key === 'ArrowLeft' ? -1 : 0;
+                if (i < 0 || !step) return;
+                $playIndex = i + step;
+                @post('/play');
+            })()
+        "
+    >
+        <!-- SVG icon sprite (Tabler Icons, MIT). Defined once; buttons use <use href="#icon-...">.
+             Same look on every OS, takes the text color, no font and no extra request. -->
+        <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+            <symbol id="icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4v16a1 1 0 0 0 1.524 .852l13 -8a1 1 0 0 0 0 -1.704l-13 -8a1 1 0 0 0 -1.524 .852z" /></symbol>
+            <symbol id="icon-pause" viewBox="0 0 24 24" fill="currentColor"><path d="M9 4h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h2a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2z" /><path d="M17 4h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h2a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2z" /></symbol>
+            <symbol id="icon-prev" viewBox="0 0 24 24" fill="currentColor"><path d="M19.496 4.136l-12 7a1 1 0 0 0 0 1.728l12 7a1 1 0 0 0 1.504 -.864v-14a1 1 0 0 0 -1.504 -.864z" /><path d="M4 4a1 1 0 0 1 .993 .883l.007 .117v14a1 1 0 0 1 -1.993 .117l-.007 -.117v-14a1 1 0 0 1 1 -1z" /></symbol>
+            <symbol id="icon-next" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5v14a1 1 0 0 0 1.504 .864l12 -7a1 1 0 0 0 0 -1.728l-12 -7a1 1 0 0 0 -1.504 .864z" /><path d="M20 4a1 1 0 0 1 .993 .883l.007 .117v14a1 1 0 0 1 -1.993 .117l-.007 -.117v-14a1 1 0 0 1 1 -1z" /></symbol>
+            <symbol id="icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4l4 0l0 4" /><path d="M14 10l6 -6" /><path d="M8 20l-4 0l0 -4" /><path d="M4 20l6 -6" /><path d="M16 20l4 0l0 -4" /><path d="M14 14l6 6" /><path d="M8 4l-4 0l0 4" /><path d="M4 4l6 6" /></symbol>
+            <symbol id="icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l4 0l0 -4" /><path d="M3 3l6 6" /><path d="M5 15l4 0l0 4" /><path d="M3 21l6 -6" /><path d="M19 9l-4 0l0 -4" /><path d="M15 9l6 -6" /><path d="M19 15l-4 0l0 4" /><path d="M15 15l6 6" /></symbol>
+        </svg>        <header class="site-header">
             <div class="header-content">
                 <h1 class="site-title">Bangrid</h1>
                 <nav class="header-nav">

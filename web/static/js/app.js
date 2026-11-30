@@ -3,6 +3,15 @@
 // into Datastar signals with data-on:*__window. All UI state comes from signals.
 window.spotifyPlayer = null;
 
+// panelCover picks the cover for the 192 px now-playing panel: the smallest
+// image at least 300 px wide (sharp on 2x screens), else the largest one.
+// The panel loads it only when it opens: one image, not one for each card.
+function panelCover(images) {
+  if (!images?.length) return "";
+  const bySize = [...images].sort((a, b) => (a.width || 0) - (b.width || 0));
+  return (bySize.find((img) => (img.width || 0) >= 300) || bySize.at(-1)).url;
+}
+
 window.onSpotifyWebPlaybackSDKReady = () => {
   const token = window.spotifyToken;
   if (!token) return;
@@ -52,6 +61,7 @@ window.onSpotifyWebPlaybackSDKReady = () => {
         detail: {
           uri: currentTrack.linked_from?.uri || currentTrack.uri,
           paused: state.paused,
+          cover: panelCover(currentTrack.album?.images),
         },
       }),
     );

@@ -104,6 +104,25 @@ Original plan:
 4. Render the BlurHash to a `<canvas>` placeholder with `data-effect`.
 5. Fade-in: `data-on:load` on `<img>` sets a signal. `data-class` shows the image.
 
+## UI: Now-Playing Controls
+
+Status: done.
+
+- Cards have no buttons. One 64x64 quadrant (prev, pause, next, expand; 4 buttons of 32 px) and one 192x192 panel exist for the whole grid. The grid `data-effect` moves them over the playing card with `transform`.
+- Panel: 300 px cover, title, artist, controls. The cover URL comes from the Web Playback SDK (`current_track.album.images`) in the `player-state` event, as `$_cover`. 0 bytes for each card, no server change. The panel shows the 64 px image until the SDK sends the cover. Loaded only when the panel opens.
+- Icons: inline SVG sprite (Tabler Icons, MIT).
+- Native `title` tooltip with name and artist on every card.
+- Keyboard: Space, Left, Right, Esc.
+
+Measured (headless Edge, 901 tracks, real templates and CSS):
+
+| Metric | Before | After |
+|---|---|---|
+| Grid HTML | 509 KB | 237 KB (no buttons on cards) |
+| Track change (one for each frame) | 0.4 ms | 2.7 to 4.4 ms (reads the card position to place the overlays) |
+
+The track change is far below the 16 ms frame limit. If it ever matters: compute the position from the index and the column count, with no layout read.
+
 ## Phase 5: Progressive Loading
 
 1. Render the first batch of cards in the initial HTML response.
