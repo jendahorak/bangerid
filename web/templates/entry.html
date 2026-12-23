@@ -32,6 +32,7 @@
             if (a === 'collapse') return collapse();
             if (a === 'open') {
                 // The preview plays on: it is a track of this playlist.
+                window.bangeridAudio.previewOpen();
                 $playlist = $entryPlaylist;
                 $entryPlaylist = '';
                 $cols = Math.max(3, Math.floor(window.innerWidth / 64));
@@ -44,9 +45,8 @@
             if (!card) { if ($entryPlaylist) collapse(); return; }
             if (card.dataset.playlist === $entryPlaylist) return collapse();
             $entryPlaylist = card.dataset.playlist;
-            window.bangeridAudio.fadeOutWith(800);
-            window.bangeridAudio.previewStart();
-            @post('/preview');
+            // The loop fades out in app.js, when the preview really plays.
+            window.bangeridAudio.previewStart(() => @post('/preview'));
         })()
     "
     data-effect="

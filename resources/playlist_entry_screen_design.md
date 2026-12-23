@@ -10,7 +10,7 @@ Spotify API change of February 2026 (found during the implementation):
 Implementation notes:
 - Changed after the first test (owner's choice): no scatter and no tilt. The cards are one centered row below the logo, Liked Songs first. No "Open" button: the title (yellow, underlined, with an arrow) opens the playlist.
 - Back to the entry screen: the menu item "Playlists". The grid is then emptied (replace, no morph), so the next grid flips in again.
-- Fades: the preview fades in (1.5 s) when the SDK reports playback, and fades out (0.8 s) on collapse while the lounge loop fades back in. The SDK has no fade, so `app.js` sets the volume in steps.
+- Fades: the lounge loop plays until the SDK reports that the preview really plays (not loading). Then they crossfade (preview in 2.5 s, loop out 2 s). A switch between cards fades the old preview out (0.5 s) before the new one is requested. On collapse the preview fades out (1 s) while the loop fades back in. Previews play at 0.3 and rise to 0.5 when the playlist opens. The fades are curved, because hearing is logarithmic. The SDK has no fade, so `app.js` sets the volume in steps.
 
 ## Goal
 
@@ -64,7 +64,7 @@ grid screen ── as now, for the chosen playlist ("Liked Songs" is one card)
 | Event | Lounge loop | Spotify player |
 |---|---|---|
 | Entry screen shown | plays | idle |
-| Card expanded | fades out (about 0.8 s) | preview starts, fades in |
+| Card expanded | plays on, then fades out when the preview plays | preview starts, fades in |
 | Card collapsed | fades back in | preview pauses |
 | Playlist opened | stops with the grid flip | ready for the grid |
 

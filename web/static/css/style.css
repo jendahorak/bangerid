@@ -135,6 +135,36 @@ body {
     color: var(--jukebox-yellow);
 }
 
+/* Mute button for the lounge loop: grey and faint in the corner until hover. */
+.music-toggle {
+    position: fixed;
+    right: 8px;
+    bottom: 8px;
+    z-index: 40; /* above the entry screen */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: #9a9a9a;
+    cursor: pointer;
+    opacity: 0.4;
+    transition: opacity 0.15s ease;
+}
+
+.music-toggle:hover,
+.music-toggle:focus-visible {
+    opacity: 1;
+}
+
+.music-toggle svg {
+    width: 18px;
+    height: 18px;
+}
+
 .main-content {
     position: relative;
     z-index: 1; /* above the backdrop logo */
