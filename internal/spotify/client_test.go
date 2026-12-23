@@ -107,3 +107,21 @@ func TestToTracksAvailability(t *testing.T) {
 		}
 	}
 }
+
+// Playlist items (API since February 2026) put the track under "item".
+// Local files and episodes have no album cover and are left out.
+func TestToTracksPlaylistItems(t *testing.T) {
+	var page SavedTracksResponse
+	raw := `{"items":[
+		{"item":{"uri":"spotify:track:a","duration_ms":200000,"album":{"images":[{"url":"x","width":64,"height":64}]}}},
+		{"item":{"uri":"spotify:local:b","album":{"images":[]}}},
+		{"item":null}
+	]}`
+	if err := json.Unmarshal([]byte(raw), &page); err != nil {
+		t.Fatal(err)
+	}
+	got := toTracks(&page)
+	if len(got) != 1 || got[0].ID != "spotify:track:a" || got[0].DurationMs != 200000 {
+		t.Fatalf("got %+v, want one track spotify:track:a of 200000 ms", got)
+	}
+}

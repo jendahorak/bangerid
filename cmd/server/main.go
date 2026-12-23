@@ -77,7 +77,7 @@ func main() {
 		ClientID:     os.Getenv("CLIENT_ID"),
 		ClientSecret: os.Getenv("CLIENT_SECRET"),
 		RedirectURL:  os.Getenv("REDIRECT_URL"),
-		Scopes:       []string{"user-read-private", "user-read-email", "playlist-read-private", "user-library-read", "streaming"},
+		Scopes:       []string{"user-read-private", "user-read-email", "playlist-read-private", "playlist-read-collaborative", "user-library-read", "user-top-read", "streaming"},
 		Endpoint:     spotify.Endpoint,
 	}
 
@@ -92,9 +92,10 @@ func main() {
 	indexTemplate = template.Must(template.ParseFiles("web/templates/index.html"))
 	colors := covercolors.New("data/cover_colors.json")
 	library := &handlers.Library{
-		Store:        trackstore.New("data"), // liked songs per user: memory, then data/*.json
-		Colors:       colors,                 // placeholder colors; images stay on the Spotify CDN
-		GridTemplate: template.Must(handlers.ParseGridTemplate("web/templates/grid.html", colors)),
+		Store:         trackstore.New("data"), // liked songs per user: memory, then data/*.json
+		Colors:        colors,                 // placeholder colors; images stay on the Spotify CDN
+		GridTemplate:  template.Must(handlers.ParseGridTemplate("web/templates/grid.html", colors)),
+		EntryTemplate: template.Must(template.ParseFiles("web/templates/entry.html")),
 	}
 
 	// Serve static files (CSS, JS) from /static/ directory
@@ -117,6 +118,10 @@ func main() {
 	// Grid (SSE) and playback
 	http.HandleFunc("/grid", handlers.RequireAuth(oauthConfig)(library.Grid))
 	http.HandleFunc("/play", handlers.RequireAuth(oauthConfig)(library.Play))
+
+	// Entry screen (SSE): the playlist cards, and the preview of an expanded card
+	http.HandleFunc("/playlists", handlers.RequireAuth(oauthConfig)(library.Entry))
+	http.HandleFunc("/preview", handlers.RequireAuth(oauthConfig)(library.Preview))
 
 	// After a popup login: the app view (menu and grid) for the page that is open
 	http.HandleFunc("/enter", handlers.RequireAuth(oauthConfig)(enterHandler))

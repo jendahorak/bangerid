@@ -29,6 +29,15 @@ type Library struct {
 	// The server asks Spotify once per token (tokens change about every hour).
 	// ponytail: entries are never removed; fine for a few users, add expiry if many.
 	userIDs sync.Map
+
+	EntryTemplate *template.Template // entry.html: the playlist cards
+
+	// User ID -> []spotify.Playlist, the list of the last entry screen.
+	// It checks the $playlist signal. ponytail: never expires; a playlist added
+	// later is found because a miss fetches the list again.
+	playlists sync.Map
+	// User ID -> topTracks, the most played tracks for the preview.
+	topTracks sync.Map
 }
 
 // The grid is about 500 KB of repetitive HTML: compresses about 10x.
@@ -140,6 +149,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 		ShowUnplayable bool   `json:"showUnplayable"`
 		Cols           int    `json:"cols"`
 		Rows           int    `json:"rows"`
+		Playlist       string `json:"playlist"`
 	}
 	if err := datastar.ReadSignals(r, &signals); err != nil {
 		slog.Warn("invalid grid signals", slog.Any("error", err))
@@ -154,7 +164,13 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lib, err := l.Store.Get(userID)
+	src, err := l.sourceFor(ctx, accessToken, userID, signals.Playlist)
+	if err != nil {
+		gridFailed(sse, err)
+		return
+	}
+
+	lib, err := l.Store.Get(src.key)
 	if err != nil {
 		// A damaged file is not fatal: fetch again, Put overwrites it.
 		slog.Warn("stored library unreadable, fetching again", slog.Any("error", err))
@@ -169,7 +185,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 		slog.Info("grid sent from store", "tracks", len(lib.Tracks), "after", time.Since(start))
 		l.warmCoverColors(lib.Tracks)
 
-		version, err := spotify.FetchVersion(ctx, accessToken)
+		version, err := src.version(ctx)
 		if err != nil {
 			// The user already has the stored grid. Try again on the next load.
 			slog.Warn("library version check failed", slog.Any("error", err))
@@ -181,12 +197,12 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 		}
 
 		slog.Info("library changed or stale, fetching again", "old", lib.Version, "new", version, "schema", lib.Schema, "fetchedAt", lib.FetchedAt)
-		tracks, version, err := spotify.FetchLikedTracks(ctx, accessToken, nil)
+		tracks, version, err := src.fetch(ctx, nil)
 		if err != nil {
 			slog.Warn("library refresh failed", slog.Any("error", err))
 			return
 		}
-		l.saveLibrary(userID, version, tracks)
+		l.saveLibrary(src.key, version, tracks)
 		l.warmCoverColors(tracks)
 		if err := l.patchGrid(sse, tracks, view); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
@@ -196,7 +212,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 
 	// No stored library (new user): stream pages so the first cards show early.
 	// Pages arrive in Spotify order; another sort order is applied at the end.
-	tracks, version, err := spotify.FetchLikedTracks(ctx, accessToken, func(pageStart int, page []spotify.Track) error {
+	tracks, version, err := src.fetch(ctx, func(pageStart int, page []spotify.Track) error {
 		if pageStart == 0 {
 			slog.Info("grid first page sent", "after", time.Since(start))
 			return l.patchGrid(sse, page, gridView{Order: SortAdded, ShowUnplayable: view.ShowUnplayable})
@@ -214,16 +230,63 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 			slog.Error("sse patch error", slog.Any("error", err))
 		}
 	}
-	l.saveLibrary(userID, version, tracks)
+	l.saveLibrary(src.key, version, tracks)
 	l.warmCoverColors(tracks)
 	slog.Info("grid streamed from Spotify", "tracks", len(tracks), "after", time.Since(start))
 }
 
+// trackSource is one track list: the liked songs or one playlist.
+type trackSource struct {
+	key     string // store key
+	version func(ctx context.Context) (spotify.Version, error)
+	fetch   func(ctx context.Context, onPage func(int, []spotify.Track) error) ([]spotify.Track, spotify.Version, error)
+}
+
+// likedSongs is the $playlist value of the Liked Songs card ("" is the same).
+const likedSongs = "liked"
+
+// sourceFor returns the track source for a $playlist value. A playlist must be
+// in the user's own list: the client can send any ID.
+func (l *Library) sourceFor(ctx context.Context, accessToken, userID, playlistID string) (trackSource, error) {
+	if playlistID == "" || playlistID == likedSongs {
+		return trackSource{
+			key:     userID,
+			version: func(ctx context.Context) (spotify.Version, error) { return spotify.FetchVersion(ctx, accessToken) },
+			fetch: func(ctx context.Context, onPage func(int, []spotify.Track) error) ([]spotify.Track, spotify.Version, error) {
+				return spotify.FetchLikedTracks(ctx, accessToken, onPage)
+			},
+		}, nil
+	}
+	if _, ok, err := l.userPlaylist(ctx, accessToken, userID, playlistID); err != nil {
+		return trackSource{}, err
+	} else if !ok {
+		return trackSource{}, fmt.Errorf("playlist %q is not in the user's list", playlistID)
+	}
+	version := func(ctx context.Context) (spotify.Version, error) {
+		snapshot, err := spotify.FetchPlaylistSnapshot(ctx, accessToken, playlistID)
+		return spotify.Version{Snapshot: snapshot}, err
+	}
+	return trackSource{
+		key:     trackstore.PlaylistKey(userID, playlistID),
+		version: version,
+		// The snapshot first: if the playlist changes during the fetch, the
+		// stored snapshot is the older one, and the next check fetches again.
+		fetch: func(ctx context.Context, onPage func(int, []spotify.Track) error) ([]spotify.Track, spotify.Version, error) {
+			v, err := version(ctx)
+			if err != nil {
+				return nil, v, err
+			}
+			tracks, _, err := spotify.FetchPlaylistTracks(ctx, accessToken, playlistID, onPage)
+			return tracks, v, err
+		},
+	}, nil
+}
+
 // saveLibrary stores a fresh library. A disk error is logged, not returned:
 // memory still has the library, only the restart benefit is lost.
-func (l *Library) saveLibrary(userID string, version spotify.Version, tracks []spotify.Track) {
+func (l *Library) saveLibrary(key string, version spotify.Version, tracks []spotify.Track) {
 	err := l.Store.Put(&trackstore.Library{
-		UserID:    userID,
+		UserID:    key,
 		Schema:    trackstore.CurrentSchema,
 		Version:   version,
 		FetchedAt: time.Now().UTC(),
@@ -248,6 +311,7 @@ func (l *Library) Play(w http.ResponseWriter, r *http.Request) {
 	var signals struct {
 		DeviceID  string `json:"deviceId"`
 		PlayTrack string `json:"playTrack"`
+		Playlist  string `json:"playlist"`
 	}
 	if err := datastar.ReadSignals(r, &signals); err != nil {
 		slog.Warn("invalid signals", slog.Any("error", err))
@@ -261,7 +325,13 @@ func (l *Library) Play(w http.ResponseWriter, r *http.Request) {
 		playFailed(datastar.NewSSE(w, r), err)
 		return
 	}
-	lib, err := l.Store.Get(userID)
+	// The library of the open grid. A playlist library exists only after
+	// /grid or /preview checked that the playlist is the user's.
+	key := userID
+	if signals.Playlist != "" && signals.Playlist != likedSongs {
+		key = trackstore.PlaylistKey(userID, signals.Playlist)
+	}
+	lib, err := l.Store.Get(key)
 	if err != nil {
 		slog.Error("read library failed", slog.Any("error", err))
 		playFailed(datastar.NewSSE(w, r), err)
@@ -300,7 +370,7 @@ func (l *Library) Play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := spotify.PlayTrack(r.Context(), accessToken, signals.DeviceID, trackURI); err != nil {
+	if err := spotify.PlayTrack(r.Context(), accessToken, signals.DeviceID, trackURI, 0); err != nil {
 		slog.Error("playback failed", slog.Any("error", err))
 		playFailed(sse, err)
 		return

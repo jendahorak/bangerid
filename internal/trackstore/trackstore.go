@@ -26,7 +26,14 @@ import (
 // is then fetched again (in the background, after the stored grid is shown).
 //
 //	1: Unplayable and Restriction (is_playable from the API)
-const CurrentSchema = 1
+//	2: DurationMs (the playlist preview starts at 30%)
+const CurrentSchema = 2
+
+// PlaylistKey is the store key of one playlist of one user. Liked songs use
+// the plain user ID. Both parts come from Spotify; Get and Put check the characters.
+func PlaylistKey(userID, playlistID string) string {
+	return userID + "_pl_" + playlistID
+}
 
 // MaxAge is how long a stored library is trusted. The cheap version check
 // (total, newest added_at) does not see availability changes, so a library
@@ -36,7 +43,7 @@ const MaxAge = 24 * time.Hour
 // Library is one user's liked songs. Treat it as immutable after Put: readers
 // use it without a lock, so a change must be a new Library.
 type Library struct {
-	UserID    string
+	UserID    string // store key: the user ID, or PlaylistKey for a playlist
 	Schema    int
 	Version   spotify.Version
 	FetchedAt time.Time

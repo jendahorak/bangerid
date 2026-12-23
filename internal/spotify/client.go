@@ -38,14 +38,18 @@ type Track struct {
 	// Restriction is Spotify's reason when unplayable: "market" (not in this
 	// country), "product" (needs Premium), "explicit" (explicit content blocked).
 	Restriction string
+	// DurationMs is the track length. The playlist preview starts at 30% of it.
+	DurationMs int
 }
 
-// Version identifies the state of a liked-songs library cheaply.
+// Version identifies the state of a library cheaply.
 // Liked songs are sorted newest first. Adding a song changes NewestAddedAt,
 // removing a song changes Total. One request with limit=1 reads both.
+// A playlist has Snapshot instead: Spotify changes snapshot_id on every change.
 type Version struct {
 	Total         int
 	NewestAddedAt string
+	Snapshot      string
 }
 
 type LinkedFrom struct {
@@ -53,33 +57,40 @@ type LinkedFrom struct {
 	URI string `json:"uri"`
 }
 
-// SavedTracksResponse matches Spotify's API response structure
+// trackObject is a Spotify track, as in /me/tracks and /playlists/{id}/items.
+type trackObject struct {
+	ID         string      `json:"id"`
+	DurationMs int         `json:"duration_ms"`
+	URI        string      `json:"uri"`
+	Name       string      `json:"name"`
+	LinkedFrom *LinkedFrom `json:"linked_from"`
+	// Sent because the request has market=from_token. Pointer: absent = unknown = playable.
+	IsPlayable   *bool `json:"is_playable"`
+	Restrictions *struct {
+		Reason string `json:"reason"`
+	} `json:"restrictions"`
+	Artists []struct {
+		Name string `json:"name"`
+	} `json:"artists"`
+	Album struct {
+		Images []struct {
+			URL    string `json:"url"`
+			Height int    `json:"height"`
+			Width  int    `json:"width"`
+		} `json:"images"`
+	} `json:"album"`
+}
+
+// SavedTracksResponse is one page of /me/tracks or /playlists/{id}/items.
+// Liked songs put the track under "track". Playlist items put it under "item"
+// since the Spotify API change of February 2026 ("track" is deprecated there).
 type SavedTracksResponse struct {
 	Items []struct {
-		AddedAt string `json:"added_at"`
-		Track   struct {
-			ID         string      `json:"id"`
-			URI        string      `json:"uri"`
-			Name       string      `json:"name"`
-			LinkedFrom *LinkedFrom `json:"linked_from"`
-			// Sent because the request has market=from_token. Pointer: absent = unknown = playable.
-			IsPlayable   *bool `json:"is_playable"`
-			Restrictions *struct {
-				Reason string `json:"reason"`
-			} `json:"restrictions"`
-			Artists []struct {
-				Name string `json:"name"`
-			} `json:"artists"`
-			Album struct {
-				Images []struct {
-					URL    string `json:"url"`
-					Height int    `json:"height"`
-					Width  int    `json:"width"`
-				} `json:"images"`
-			} `json:"album"`
-		} `json:"track"`
+		AddedAt string       `json:"added_at"`
+		Track   *trackObject `json:"track"`
+		Item    *trackObject `json:"item"`
 	} `json:"items"`
-	Total int `json:"total"` // Total number of liked tracks
+	Total int `json:"total"` // number of items in the whole list
 }
 
 // getJSON sends an authorized GET and decodes the JSON body into out.
@@ -120,15 +131,22 @@ func FetchCurrentUserID(ctx context.Context, accessToken string) (string, error)
 	return me.ID, nil
 }
 
-// fetchPage fetches one page of liked tracks at the given offset.
-func fetchPage(ctx context.Context, accessToken string, offset, limit int) (*SavedTracksResponse, error) {
+// likedPath is the list path of the liked songs. A playlist uses playlistItemsPath.
+const likedPath = "/me/tracks"
+
+func playlistItemsPath(playlistID string) string {
+	return "/playlists/" + url.PathEscape(playlistID) + "/items"
+}
+
+// fetchPage fetches one page of a track list (liked songs or a playlist) at the given offset.
+func fetchPage(ctx context.Context, accessToken, path string, offset, limit int) (*SavedTracksResponse, error) {
 	q := url.Values{
 		"limit":  {fmt.Sprint(limit)},
 		"offset": {fmt.Sprint(offset)},
-		"market": {"from_token"}, // enables linked_from (track relinking)
+		"market": {"from_token"}, // enables is_playable and linked_from (track relinking)
 	}
 	var page SavedTracksResponse
-	if err := getJSON(ctx, accessToken, APIBaseURL+"/me/tracks?"+q.Encode(), &page); err != nil {
+	if err := getJSON(ctx, accessToken, APIBaseURL+path+"?"+q.Encode(), &page); err != nil {
 		return nil, fmt.Errorf("fetch page at offset %d: %w", offset, err)
 	}
 	return &page, nil
@@ -136,7 +154,7 @@ func fetchPage(ctx context.Context, accessToken string, offset, limit int) (*Sav
 
 // FetchVersion reads the library version with one small request.
 func FetchVersion(ctx context.Context, accessToken string) (Version, error) {
-	page, err := fetchPage(ctx, accessToken, 0, 1)
+	page, err := fetchPage(ctx, accessToken, likedPath, 0, 1)
 	if err != nil {
 		return Version{}, err
 	}
@@ -159,11 +177,22 @@ func versionOf(page *SavedTracksResponse) Version {
 // the browser while later pages are still loading. An error from onPage stops
 // the fetch.
 func FetchLikedTracks(ctx context.Context, accessToken string, onPage func(start int, tracks []Track) error) ([]Track, Version, error) {
+	return fetchTracks(ctx, accessToken, likedPath, onPage)
+}
+
+// FetchPlaylistTracks retrieves all tracks of a playlist, like FetchLikedTracks.
+// The returned Version has only Total; the caller adds the snapshot.
+func FetchPlaylistTracks(ctx context.Context, accessToken, playlistID string, onPage func(start int, tracks []Track) error) ([]Track, Version, error) {
+	tracks, v, err := fetchTracks(ctx, accessToken, playlistItemsPath(playlistID), onPage)
+	return tracks, Version{Total: v.Total}, err
+}
+
+func fetchTracks(ctx context.Context, accessToken, path string, onPage func(start int, tracks []Track) error) ([]Track, Version, error) {
 	// Cancel the outstanding page requests if we return early (error).
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	first, err := fetchPage(ctx, accessToken, 0, pageSize)
+	first, err := fetchPage(ctx, accessToken, path, 0, pageSize)
 	if err != nil {
 		return nil, Version{}, err
 	}
@@ -188,7 +217,7 @@ func FetchLikedTracks(ctx context.Context, accessToken string, onPage func(start
 				return
 			}
 			defer func() { <-sem }()
-			page, err := fetchPage(ctx, accessToken, offset, pageSize)
+			page, err := fetchPage(ctx, accessToken, path, offset, pageSize)
 			ch <- result{page: page, err: err}
 		}(offset)
 	}
@@ -226,28 +255,35 @@ func FetchLikedTracks(ctx context.Context, accessToken string, onPage func(start
 func toTracks(page *SavedTracksResponse) []Track {
 	tracks := make([]Track, 0, len(page.Items))
 	for _, item := range page.Items {
+		t := item.Item
+		if t == nil {
+			t = item.Track
+		}
+		if t == nil || t.URI == "" {
+			continue // removed track or empty entry
+		}
 		// Stable ID: the URI the user saved. Spotify may relink to another
 		// URI for the user's market; linked_from keeps the original.
-		stableURI := item.Track.URI
-		if item.Track.LinkedFrom != nil && item.Track.LinkedFrom.URI != "" {
-			stableURI = item.Track.LinkedFrom.URI
+		stableURI := t.URI
+		if t.LinkedFrom != nil && t.LinkedFrom.URI != "" {
+			stableURI = t.LinkedFrom.URI
 		}
 
-		images := item.Track.Album.Images
+		images := t.Album.Images
 		if len(images) == 0 {
-			continue // no cover, nothing to show in the grid
+			continue // no cover (also local files and episodes), nothing to show in the grid
 		}
 
-		track := Track{ID: stableURI, Name: item.Track.Name}
-		if item.Track.IsPlayable != nil && !*item.Track.IsPlayable {
+		track := Track{ID: stableURI, Name: t.Name, DurationMs: t.DurationMs}
+		if t.IsPlayable != nil && !*t.IsPlayable {
 			track.Unplayable = true
 			track.Restriction = "unavailable"
-			if item.Track.Restrictions != nil && item.Track.Restrictions.Reason != "" {
-				track.Restriction = item.Track.Restrictions.Reason
+			if t.Restrictions != nil && t.Restrictions.Reason != "" {
+				track.Restriction = t.Restrictions.Reason
 			}
 		}
-		if len(item.Track.Artists) > 0 {
-			track.Artist = item.Track.Artists[0].Name
+		if len(t.Artists) > 0 {
+			track.Artist = t.Artists[0].Name
 		}
 
 		// Smallest image: exact 64x64 if present, else the last one
@@ -264,11 +300,15 @@ func toTracks(page *SavedTracksResponse) []Track {
 	return tracks
 }
 
-// PlayTrack starts playback of a specific track on a specific device
-func PlayTrack(ctx context.Context, accessToken, deviceID, trackURI string) error {
+// PlayTrack starts playback of a specific track on a specific device, at
+// positionMs into the track (0 = from the start).
+func PlayTrack(ctx context.Context, accessToken, deviceID, trackURI string, positionMs int) error {
 	playURL := APIBaseURL + "/me/player/play?device_id=" + url.QueryEscape(deviceID)
 
-	jsonBody, err := json.Marshal(map[string][]string{"uris": {trackURI}})
+	jsonBody, err := json.Marshal(struct {
+		URIs       []string `json:"uris"`
+		PositionMs int      `json:"position_ms,omitempty"`
+	}{[]string{trackURI}, positionMs})
 	if err != nil {
 		return fmt.Errorf("marshal play request: %w", err)
 	}

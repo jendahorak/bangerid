@@ -1,0 +1,94 @@
+{{/*
+  Entry screen: one row of cards below the logo, Liked Songs first, then the
+  most recent playlists. Outer morph into #entry-screen (the placeholder in index.html).
+  Data: {Liked Playlist, Playlists []Playlist}.
+
+  The same rule as the grid: no Datastar attributes on the cards.
+    data-on:click  one delegated handler:
+                   card          -> expand it ($entryPlaylist) and play its preview,
+                                    or collapse it if it is already expanded
+                   collapse      -> collapse: the preview fades out, the lounge loop fades in
+                   open (title)  -> show the grid of that playlist ($playlist)
+                   empty space   -> collapse
+    data-effect    places #entry-panel over the expanded card, clamped to the screen.
+*/}}
+{{ define "card" }}
+<button class="entry-card{{ if eq .ID "liked" }} is-liked{{ end }}" id="pl-{{ .ID }}" data-playlist="{{ .ID }}" data-name="{{ .Name }}" data-count="{{ .Total }}" data-cover="{{ .Cover }}" title="{{ .Name }}">
+    {{- if .Image }}<img src="{{ .Image }}" alt="{{ .Name }}" width="96" height="96" />{{ else if eq .ID "liked" }}<svg><use href="#icon-heart" /></svg>{{ end -}}
+</button>
+{{ end }}
+<div
+    id="entry-screen"
+    class="entry-screen"
+    data-show="$playlist === ''"
+    data-on:click="
+        return (() => {
+            const a = evt.target.closest('[data-action]')?.dataset.action;
+            const collapse = () => {
+                $entryPlaylist = '';
+                window.bangeridAudio.previewStop();
+                window.bangeridAudio.startLounge();
+            };
+            if (a === 'collapse') return collapse();
+            if (a === 'open') {
+                // The preview plays on: it is a track of this playlist.
+                $playlist = $entryPlaylist;
+                $entryPlaylist = '';
+                $cols = Math.max(3, Math.floor(window.innerWidth / 64));
+                $rows = Math.max(3, Math.floor(window.innerHeight / (window.innerWidth / $cols)));
+                @get('/grid');
+                return;
+            }
+            if (evt.target.closest('#entry-panel')) return;
+            const card = evt.target.closest('.entry-card');
+            if (!card) { if ($entryPlaylist) collapse(); return; }
+            if (card.dataset.playlist === $entryPlaylist) return collapse();
+            $entryPlaylist = card.dataset.playlist;
+            window.bangeridAudio.fadeOutWith(800);
+            window.bangeridAudio.previewStart();
+            @post('/preview');
+        })()
+    "
+    data-effect="
+        return (() => {
+            const [id] = [$entryPlaylist, $_layout];
+            const panel = document.getElementById('entry-panel');
+            const card = id ? document.getElementById('pl-' + id) : null;
+            // Read first, then write: one layout.
+            const r = card?.getBoundingClientRect();
+            el.querySelectorAll('.entry-card.is-expanded').forEach(c => c.classList.remove('is-expanded'));
+            if (!card) { panel.hidden = true; return; }
+            const vw = window.innerWidth, vh = window.innerHeight;
+            const size = Math.min(240, vw - 16, vh - 16);
+            const x = Math.max(8, Math.min(r.left + r.width / 2 - size / 2, vw - size - 8));
+            const y = Math.max(8, Math.min(r.top + r.height / 2 - size / 2, vh - size - 8));
+            card.classList.add('is-expanded');
+            panel.style.translate = x + 'px ' + y + 'px';
+            panel.style.width = panel.style.height = size + 'px';
+            panel.classList.toggle('is-liked', card.classList.contains('is-liked'));
+            panel.querySelector('.entry-title-text').textContent = card.dataset.name;
+            const n = +card.dataset.count;
+            panel.querySelector('.entry-count').textContent = n ? n + ' tracks' : '';
+            const img = panel.querySelector('img');
+            if (!card.dataset.cover) img.removeAttribute('src');
+            else if (img.getAttribute('src') !== card.dataset.cover) img.src = card.dataset.cover;
+            panel.hidden = false;
+        })()
+    "
+>
+    <div class="entry-row">
+        {{ template "card" .Liked }}
+        {{ range .Playlists }}{{ template "card" . }}{{ end }}
+    </div>
+
+    {{/* Like the now-playing panel, without playback controls. */}}
+    <div id="entry-panel" class="np-panel entry-panel" hidden>
+        <img alt="" />
+        <svg class="entry-heart"><use href="#icon-heart" /></svg>
+        <button class="np-btn np-collapse" data-action="collapse" aria-label="Collapse"><svg><use href="#icon-collapse" /></svg></button>
+        <div class="np-info">
+            <button class="entry-title" data-action="open" aria-label="Open playlist"><span class="entry-title-text"></span><svg><use href="#icon-arrow-right" /></svg></button>
+            <div class="entry-count np-artist"></div>
+        </div>
+    </div>
+</div>

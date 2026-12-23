@@ -37,36 +37,47 @@
          _loggedIn     local only: the page shows the grid (else the login screen)
          _dimUnplayable local only: unavailable covers are grey and dim (default on);
                        kept in the grid_dim_unplayable cookie, read by the server on page load
+         playlist      open grid: 'liked' or a playlist ID; '' shows the entry screen.
+                       The server checks that the playlist is the user's
+         entryPlaylist expanded card on the entry screen ('' = none); its preview plays
          _layout       local only: changes on window resize and after each grid patch,
                        so the grid effect places the overlays again
          app.js dispatches player-ready and player-state window events. The listeners
          below copy their data into signals. The SDK code does not need to know Datastar.
 
          Keyboard: Space = pause, Left / Right = previous / next, M = menu,
+         E = expand / collapse the playing card (no playing card: nothing shows),
          Esc = close the menu, then the panel. The keys click the quadrant buttons,
          so the play logic exists in one place. Ignored in form fields. -->
     <body
-        data-signals="{deviceId: '', playTrack: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}, _loggedIn: {{ .LoggedIn }}}"
+        data-signals="{deviceId: '', playTrack: '', playlist: '', entryPlaylist: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}, _loggedIn: {{ .LoggedIn }}}"
         data-on:player-ready__window="$deviceId = evt.detail.deviceId"
-        data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''"
+        data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''; $playlist === '' && $entryPlaylist === '' && !evt.detail.paused && window.spotifyPlayer?.pause()"
         data-class:no-dim-unplayable="!$_dimUnplayable"
-        data-on:pointerdown__window="!$_loggedIn && window.bangeridAudio.startLounge()"
+        data-on:pointerdown__window="$playlist === '' && $entryPlaylist === '' && !evt.target.closest?.('.entry-card, #entry-panel') && window.bangeridAudio.startLounge()"
         data-on:message__window="evt.origin === location.origin && evt.data === 'bangerid-logged-in' && @get('/enter')"
         data-on:resize__window__debounce.100ms="
             return (() => {
                 $_layout++;
                 $cols = Math.max(3, Math.floor(window.innerWidth / 64));
                 $rows = Math.max(3, Math.floor(window.innerHeight / (window.innerWidth / $cols)));
-                if ($sort === 'rings' || $sort === 'wheel' || $sort === 'word') @get('/grid');
+                if ($playlist !== '' && ($sort === 'rings' || $sort === 'wheel' || $sort === 'word')) @get('/grid');
             })()
         "
         data-on:keydown__window="
             return (() => {
                 // Login screen: the first key starts the lounge loop (sound needs a user gesture).
                 if (!$_loggedIn) { window.bangeridAudio.startLounge(); return; }
+                // Entry screen: Esc collapses the expanded card; else a key starts the loop.
+                if ($playlist === '') {
+                    if (evt.key === 'Escape' && $entryPlaylist) document.querySelector('#entry-panel [data-action=collapse]')?.click();
+                    else if (!$entryPlaylist) window.bangeridAudio.startLounge();
+                    return;
+                }
                 if (evt.target.closest?.('input, textarea, select, button')) return;
                 if (evt.key === 'Escape') { if ($_menu) $_menu = false; else $_expanded = false; return; }
                 if (evt.key === 'm' || evt.key === 'M') { $_menu = !$_menu; return; }
+                if (evt.key === 'e' || evt.key === 'E') { $_expanded = !$_expanded; return; }
                 const action = { ' ': 'pause', ArrowLeft: 'prev', ArrowRight: 'next' }[evt.key];
                 if (!action) return;
                 evt.preventDefault();
@@ -83,18 +94,18 @@
             <symbol id="icon-next" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5v14a1 1 0 0 0 1.504 .864l12 -7a1 1 0 0 0 0 -1.728l-12 -7a1 1 0 0 0 -1.504 .864z" /><path d="M20 4a1 1 0 0 1 .993 .883l.007 .117v14a1 1 0 0 1 -1.993 .117l-.007 -.117v-14a1 1 0 0 1 1 -1z" /></symbol>
             <symbol id="icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4l4 0l0 4" /><path d="M14 10l6 -6" /><path d="M8 20l-4 0l0 -4" /><path d="M4 20l6 -6" /><path d="M16 20l4 0l0 -4" /><path d="M14 14l6 6" /><path d="M8 4l-4 0l0 4" /><path d="M4 4l6 6" /></symbol>
             <symbol id="icon-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l4 0l0 -4" /><path d="M3 3l6 6" /><path d="M5 15l4 0l0 4" /><path d="M3 21l6 -6" /><path d="M19 9l-4 0l0 -4" /><path d="M15 9l6 -6" /><path d="M19 15l-4 0l0 4" /><path d="M15 15l6 6" /></symbol>
+            <symbol id="icon-heart" viewBox="0 0 24 24" fill="currentColor"><path d="M6.979 3.074a6 6 0 0 1 4.988 1.425l.037 .033l.034 -.03a6 6 0 0 1 4.733 -1.44l.246 .036a6 6 0 0 1 3.364 10.008l-.18 .185l-.048 .041l-7.45 7.379a1 1 0 0 1 -1.313 .082l-.094 -.082l-7.493 -7.422a6 6 0 0 1 3.176 -10.215z" /></symbol>
+            <symbol id="icon-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l14 0" /><path d="M13 18l6 -6" /><path d="M13 6l6 6" /></symbol>
             <symbol id="icon-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l16 0" /><path d="M4 12l16 0" /><path d="M4 18l16 0" /></symbol>
         </svg>
 
         <!-- Logo on the canvas behind the grid. The tiles load on top and cover it. -->
         <div class="backdrop-logo" aria-hidden="true">Bangrid</div>
 
-        <!-- Lounge loop on the login screen (CC BY 3.0, credit below and in the menu).
-             Streamed on play. With the popup login it plays on and fades out with the
-             grid flip; without a popup it fades out before the page goes to the login. -->
-        {{ if not .LoggedIn }}
+        <!-- Lounge loop on the login and entry screens (CC BY 3.0, credit below and in
+             the menu). Streamed on play. It fades out for a card preview and with the
+             grid flip, and fades in again when no playlist is chosen. -->
         <audio id="lounge-audio" src="/static/audio/lounge_loop.mp3" preload="none" loop></audio>
-        {{ end }}
 
         {{ template "app-view" . }}
 
@@ -112,7 +123,10 @@
         <nav class="menu" data-on:click__outside="$_menu = false">
             <button class="menu-toggle" aria-label="Menu" data-on:click="$_menu = !$_menu" data-attr:aria-expanded="$_menu ? 'true' : 'false'"><svg><use href="#icon-menu" /></svg></button>
             <div class="menu-panel" data-show="$_menu" style="display: none">
-                <div class="menu-label">Sort</div>
+                <!-- Grid options: only while a playlist is open. -->
+                <div data-show="$playlist !== ''" style="display: none">
+                <button class="menu-item" data-on:click="$_menu = false; $_expanded = false; $playlist = ''; window.bangeridAudio.previewStop(); window.bangeridAudio.startLounge(); @get('/playlists')">Playlists</button>
+                <div class="menu-label menu-section">Sort</div>
                 <button class="menu-item" data-class:is-active="$sort === 'added'" data-on:click="$sort = 'added'; @get('/grid')">Recently added</button>
                 <button class="menu-item" data-class:is-active="$sort === 'artist'" data-on:click="$sort = 'artist'; @get('/grid')">Artist</button>
                 <button class="menu-item" data-class:is-active="$sort === 'name'" data-on:click="$sort = 'name'; @get('/grid')">Title</button>
@@ -124,23 +138,19 @@
                 <button class="menu-item" data-class:is-active="$showUnplayable" data-on:click="$showUnplayable = !$showUnplayable; @get('/grid')">Unavailable tracks</button>
                 <!-- Sub-option of "Unavailable tracks": shown only while that is on. -->
                 <button class="menu-item menu-subitem" data-show="$showUnplayable" style="display: none" data-class:is-active="$_dimUnplayable" data-on:click="$_dimUnplayable = !$_dimUnplayable; document.cookie = 'grid_dim_unplayable=' + ($_dimUnplayable ? '1' : '0') + '; path=/; max-age=31536000; samesite=lax'">Dim</button>
+                </div>
                 <a class="menu-item menu-logout" href="/logout">Log out</a>
                 <a class="menu-credit" href="https://freemusicarchive.org/music/Broke_For_Free/Slam_Funk/" target="_blank" rel="noopener">Music: "Drop of Water In the Ocean" by Broke For Free, CC BY 3.0</a>
             </div>
         </nav>
 
-        <main class="main-content">
-            <!-- data-init runs @get('/grid') once when Datastar sees this element.
-                 The SSE response replaces this element (same id). -->
-            <div
-                id="songs-grid"
-                class="full-grid"
-                data-init="
-                    $cols = Math.max(3, Math.floor(window.innerWidth / 64));
-                    $rows = Math.max(3, Math.floor(window.innerHeight / (window.innerWidth / $cols)));
-                    @get('/grid')
-                "
-            ></div>
+        <!-- Entry screen: /playlists replaces this element (same id, entry.html). -->
+        <div id="entry-screen" data-init="@get('/playlists')"></div>
+
+        <!-- Grid of the open playlist: "open" on the entry screen sends @get('/grid'),
+             and the SSE response replaces this element (same id). -->
+        <main class="main-content" data-show="$playlist !== ''" style="display: none">
+            <div id="songs-grid" class="full-grid"></div>
         </main>
         {{ else }}
         <a class="login-link" href="/login" data-on:click__prevent="window.bangeridAudio.login(el.href)">Log in with Spotify</a>

@@ -490,6 +490,144 @@ body {
     height: 20px;
 }
 
+/* Entry screen: one centered row of playlist cards below the logo. */
+.entry-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 1; /* above the backdrop logo */
+}
+
+.entry-row {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(50% + clamp(3rem, 10vw, 8rem) * 1.15); /* below the logo, which scales the same way */
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 16px;
+    padding: 0 16px;
+}
+
+.entry-card {
+    flex: none;
+    width: 96px;
+    height: 96px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    background: var(--jukebox-wood);
+    color: var(--jukebox-cream);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.7);
+    cursor: pointer;
+    transition: scale 0.2s ease;
+    animation: card-flip 0.7s ease-out both;
+}
+
+.entry-card:hover,
+.entry-card:focus-visible {
+    scale: 1.08;
+}
+
+.entry-card:focus-visible {
+    outline: 2px solid var(--jukebox-yellow);
+}
+
+.entry-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+/* The expanded card is under the panel. */
+.entry-card.is-expanded {
+    visibility: hidden;
+}
+
+/* Liked Songs has no cover in the API: a heart on lit jukebox glass. */
+.entry-card.is-liked,
+.entry-panel.is-liked {
+    background: linear-gradient(135deg, var(--jukebox-red), var(--jukebox-amber) 55%, var(--jukebox-yellow));
+}
+
+.entry-card.is-liked svg {
+    width: 40px;
+    height: 40px;
+}
+
+.entry-panel {
+    position: fixed;
+}
+
+.entry-heart {
+    display: none;
+}
+
+.entry-panel.is-liked .entry-heart {
+    display: block;
+    position: absolute;
+    inset: 0;
+    margin: auto auto 40%;
+    width: 30%;
+    height: 30%;
+    color: var(--jukebox-cream);
+}
+
+.entry-panel.is-liked img {
+    display: none;
+}
+
+/* The title opens the playlist: yellow like a link, with an arrow, underlined on hover. */
+.entry-title {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--jukebox-yellow);
+    font: inherit;
+    font-size: 1rem;
+    font-weight: bold;
+    text-align: left;
+    cursor: pointer;
+}
+
+.entry-title-text {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    text-decoration: underline;
+    text-decoration-color: rgba(255, 210, 31, 0.4);
+    text-underline-offset: 3px;
+}
+
+.entry-title svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    transition: translate 0.15s ease;
+}
+
+.entry-title:hover .entry-title-text,
+.entry-title:focus-visible .entry-title-text {
+    text-decoration-color: currentColor;
+}
+
+.entry-title:hover,
+.entry-title:focus-visible {
+    color: var(--jukebox-amber);
+    outline: none;
+}
+
+.entry-title:hover svg {
+    translate: 3px 0;
+}
+
 /* Loading state: from click until the SDK confirms playback ($_loadingTrack) */
 .song-card.is-loading {
     cursor: wait;
