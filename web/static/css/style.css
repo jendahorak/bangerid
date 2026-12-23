@@ -286,11 +286,19 @@ body {
 }
 
 /* Small playlists: the grid effect sets data-fit, --cols, --tile and --shelf-top on main.
-   fill: bigger tiles, just enough columns to fill the screen. */
+   fill: an orb of centered rows. wall: the same for its last rows. The columns are
+   half tiles, so a row can sit half a tile off; #orb-rows holds the row starts. */
 .main-content[data-fit="fill"] .full-grid {
     min-height: 100vh;
     align-content: center;
+}
+
+.main-content:is([data-fit="wall"], [data-fit="fill"]) .full-grid {
     grid-template-columns: repeat(var(--cols), 1fr);
+}
+
+.main-content:is([data-fit="wall"], [data-fit="fill"]) .song-card {
+    grid-column-end: span 2;
 }
 
 /* shelf: a few big covers, centered below the logo, spaced like the playlist cards. */

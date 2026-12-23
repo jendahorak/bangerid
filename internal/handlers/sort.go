@@ -33,7 +33,7 @@ func (v gridView) fillsScreen(n int) bool {
 	return n >= clampSide(v.Cols)*clampSide(v.Rows)
 }
 
-// needsSharpCovers reports whether n tiles grow to about 90 px or more: then the
+// needsSharpCovers reports whether n tiles grow to about 80 px or more: then the
 // 64 px covers look blurry. Between that and a full screen the tiles grow only a
 // little, and 300 px covers would cost several MB for no visible gain.
 func (v gridView) needsSharpCovers(n int) bool {

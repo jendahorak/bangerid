@@ -166,6 +166,8 @@
         <!-- Grid of the open playlist: "open" on the entry screen sends @get('/grid'),
              and the SSE response replaces this element (same id). -->
         <main class="main-content" data-show="$playlist !== ''" style="display: none">
+            <!-- Row starts of the orb layout, written by the grid effect. -->
+            <style id="orb-rows"></style>
             <div id="songs-grid" class="full-grid"></div>
         </main>
         {{ else }}

@@ -6,8 +6,9 @@
   the whole list (more than Tracks while later pages still load).
 
   Layout ($_fit), chosen by the first part of the grid effect from data-tiles and the window:
-    wall   64 px tiles fill the first screen: the normal grid.
-    fill   fewer tiles: they grow until they just fit the screen (at most 200 px).
+    wall   64 px tiles fill the first screen: the normal grid, with a rounded bottom.
+    fill   fewer tiles: an orb. The rows are centered, widest in the middle, and the
+           tiles grow until the orb just fits the screen (at most 200 px).
     shelf  200 px tiles do not fill it: a centered block, with the logo as a heading above.
   It is written to the parent (main): a morph of #songs-grid would remove it.
 
@@ -75,13 +76,67 @@
                 const vw = window.innerWidth, vh = window.innerHeight, MAX = 200, GAP = 16;
                 const maxCols = Math.max(3, Math.floor(vw / 64));
                 const maxRows = Math.max(3, Math.floor(vh / (vw / maxCols)));
+                const sum = a => a.reduce((x, y) => x + y, 0);
+                // Ideal row widths (in tiles) of an orb of c columns and r rows.
+                // p = 2 is an ellipse; a larger p fills the corners more.
+                const orb = (c, r, p) => Array.from({ length: r }, (_, i) =>
+                    c * (1 - Math.abs((2 * i + 1) / r - 1) ** p) ** (1 / p));
+                // Turns shape(p) into whole tiles: rows that hold exactly count tiles, at
+                // most c each. mirrored: row i and row r-1-i get the same, so top and bottom match.
+                const fillRows = (shape, count, c, mirrored) => {
+                    // The p whose shape has about count tiles (bisection).
+                    let lo = 1, hi = 60;
+                    for (let i = 0; i < 20; i++) {
+                        const p = (lo + hi) / 2;
+                        if (sum(shape(p)) < count) lo = p; else hi = p;
+                    }
+                    const ideal = shape(hi), rows = ideal.map(() => 0), last = rows.length - 1;
+                    let left = count;
+                    // Gives tiles to the row (or pair) that misses the most.
+                    const give = stepFor => {
+                        let best = -1, step = 0;
+                        for (let i = 0; i <= last; i++) {
+                            const twin = mirrored ? last - i : i;
+                            if (twin < i) break;
+                            const w = rows[i], s = stepFor(w), cost = twin === i ? s : 2 * s;
+                            if (!s || cost > left || w + s > c) continue;
+                            if (best < 0 || ideal[i] - w >= ideal[best] - rows[best]) { best = i; step = s; }
+                        }
+                        if (best < 0) return false;
+                        for (const i of new Set([best, mirrored ? last - best : best])) { rows[i] += step; left -= step; }
+                        return true;
+                    };
+                    // Steps of 2 keep a row on the columns. When they no longer fit, steps of 1
+                    // (the row sits half a tile off). A last tile goes to the lowest row with space.
+                    while (give(w => w ? 2 : 2 - c % 2));
+                    while (give(w => w ? 1 : 0));
+                    for (; left > 0; left--) {
+                        const i = rows.findLastIndex(w => w && w < c);
+                        rows[i < 0 ? rows.findLastIndex(w => w < c) : i]++;
+                    }
+                    return rows;
+                };
+                // Centers the rows, starting at tile number first (1 = the first tile). Only the
+                // first tile of a row needs a position; the others follow. Columns are half
+                // tiles. nth-child rules, not styles on the cards: they stay right when a
+                // sort moves the cards.
+                const placeRows = (rows, c, first) => {
+                    let css = '';
+                    for (const w of rows) {
+                        if (w) css += '#songs-cards > :nth-child(' + first + ') { grid-column-start: ' + (c - w + 1) + '; }\n';
+                        first += w;
+                    }
+                    document.getElementById('orb-rows').textContent = css;
+                    main.style.setProperty('--cols', 2 * c);
+                };
                 let fit = 'wall', logoY = 0;
                 if (n && n < maxCols * maxRows) {
-                    // The fewest columns (= biggest tiles) whose rows still fit the height.
+                    // The fewest columns (= biggest tiles) whose ellipse holds all tiles.
+                    const rowsFor = c => Math.max(1, Math.floor(vh / (vw / c)));
                     let c = 1;
-                    while (c < maxCols && Math.ceil(n / c) * vw / c > vh) c++;
+                    while (c < maxCols && sum(orb(c, rowsFor(c), 2)) < n) c++;
                     fit = vw / c <= MAX ? 'fill' : 'shelf';
-                    main.style.setProperty('--cols', c);
+                    if (fit === 'fill') placeRows(fillRows(p => orb(c, rowsFor(c), p), n, c, true), c, 1);
                     if (fit === 'shelf') {
                         // The logo scales like its CSS font size; its box is about 2.3 of it.
                         const logo = 2.3 * Math.min(128, Math.max(48, vw / 10));
@@ -93,6 +148,22 @@
                         main.style.setProperty('--tile', s + 'px');
                         main.style.setProperty('--shelf-top', Math.round(top + logo) + 'px');
                     }
+                }
+                if (fit === 'shelf') document.getElementById('orb-rows').textContent = '';
+                if (fit === 'wall') {
+                    // Round off the bottom: the last rows (at most 6) are the lower half of an
+                    // orb. Only below the first screen, so it stays full and the shape orders
+                    // stay whole. Counts the cards in the page: while pages still load, the
+                    // bottom moves down with them, below the screen.
+                    const c = maxCols, count = document.getElementById('songs-cards').childElementCount;
+                    const depth = Math.min(6, Math.ceil(count / c) - maxRows);
+                    const half = p => orb(c, 2 * depth, p).slice(depth);
+                    let full = Math.floor(count / c), rows = [count % c];
+                    if (depth > 1) {
+                        full = Math.ceil((count - sum(half(2))) / c);
+                        rows = fillRows(half, count - full * c, c, false);
+                    }
+                    placeRows(count < c * maxRows ? [] : rows, c, full * c + 1);
                 }
                 main.dataset.fit = fit;
                 $_fit = fit;
