@@ -87,6 +87,11 @@ body {
         0 0 64px rgba(229, 50, 43, 0.45);
     pointer-events: none;
     user-select: none;
+    transition: translate 0.7s ease, opacity 0.7s ease;
+}
+
+.backdrop-logo.is-hidden {
+    opacity: 0;
 }
 
 .login-link {
@@ -278,6 +283,30 @@ body {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
     gap: 0;
+}
+
+/* Small playlists: the grid effect sets data-fit, --cols, --tile and --shelf-top on main.
+   fill: bigger tiles, just enough columns to fill the screen. */
+.main-content[data-fit="fill"] .full-grid {
+    min-height: 100vh;
+    align-content: center;
+    grid-template-columns: repeat(var(--cols), 1fr);
+}
+
+/* shelf: a few big covers, centered below the logo, spaced like the playlist cards. */
+.main-content[data-fit="shelf"] .full-grid {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-content: flex-start;
+    gap: 16px;
+    min-height: 100vh;
+    padding: var(--shelf-top) 8px 0;
+}
+
+.main-content[data-fit="shelf"] .song-card {
+    width: var(--tile);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.7);
 }
 
 .songs-grid {

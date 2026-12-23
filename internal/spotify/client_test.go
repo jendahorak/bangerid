@@ -125,3 +125,17 @@ func TestToTracksPlaylistItems(t *testing.T) {
 		t.Fatalf("got %+v, want one track spotify:track:a of 200000 ms", got)
 	}
 }
+
+func TestCoverIsSmallestSharpImage(t *testing.T) {
+	var page SavedTracksResponse
+	body := `{"items":[
+		{"item":{"uri":"spotify:track:a","album":{"images":[{"url":"640","width":640,"height":640},{"url":"300","width":300,"height":300},{"url":"64","width":64,"height":64}]}}},
+		{"item":{"uri":"spotify:track:b","album":{"images":[{"url":"only64","width":64,"height":64}]}}}]}`
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatal(err)
+	}
+	got := toTracks(&page)
+	if got[0].Cover != "300" || got[0].AlbumImage != "64" || got[1].Cover != "only64" {
+		t.Errorf("covers = %+v", got)
+	}
+}

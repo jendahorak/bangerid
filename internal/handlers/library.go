@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -58,6 +59,8 @@ func ParseGridTemplate(path string, colors *covercolors.Store) (*template.Templa
 type gridData struct {
 	Tracks     []spotify.Track
 	Background map[string]bool // word order: tile IDs to dim (nil otherwise)
+	Tiles      int             // tiles of the whole list, also while later pages still load
+	Sharp      bool            // big tiles: use the 300 px covers
 }
 
 func (l *Library) userIDFor(ctx context.Context, accessToken string) (string, error) {
@@ -89,11 +92,15 @@ func (l *Library) warmCoverColors(tracks []spotify.Track) {
 // card and moves the overlays to it. The overlays keep their state through the
 // morph (data-ignore-morph). No view transition: it would apply the morph later,
 // after the $_layout signal, and the effect would run on the old DOM.
-func (l *Library) patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView) error {
+//
+// total is the size of the whole list when tracks is only its first page, so the
+// tiles do not change size as pages arrive. 0 when tracks is the whole list.
+func (l *Library) patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView, total int) error {
 	// Render into a buffer first. A template error then cannot leave half a grid in the stream.
 	var buf bytes.Buffer
 	arranged, background := v.arrange(v.filter(tracks), l.Colors)
-	if err := l.GridTemplate.Execute(&buf, gridData{Tracks: arranged, Background: background}); err != nil {
+	tiles := max(total, len(arranged))
+	if err := l.GridTemplate.Execute(&buf, gridData{Tracks: arranged, Background: background, Tiles: tiles, Sharp: v.needsSharpCovers(tiles)}); err != nil {
 		return fmt.Errorf("render grid: %w", err)
 	}
 	if err := sse.PatchElements(buf.String()); err != nil {
@@ -102,10 +109,10 @@ func (l *Library) patchGrid(sse *datastar.ServerSentEventGenerator, tracks []spo
 	return sse.MarshalAndPatchSignals(map[string]int64{"_layout": time.Now().UnixMicro()})
 }
 
-// appendCards adds one page of cards at the end of #songs-cards.
-func (l *Library) appendCards(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView) error {
+// appendCards adds one page of cards at the end of #songs-cards. total as in patchGrid.
+func (l *Library) appendCards(sse *datastar.ServerSentEventGenerator, tracks []spotify.Track, v gridView, total int) error {
 	var buf bytes.Buffer
-	if err := l.GridTemplate.ExecuteTemplate(&buf, "cards", gridData{Tracks: v.filter(tracks)}); err != nil {
+	if err := l.GridTemplate.ExecuteTemplate(&buf, "cards", gridData{Tracks: v.filter(tracks), Sharp: v.needsSharpCovers(total)}); err != nil {
 		return fmt.Errorf("render cards: %w", err)
 	}
 	if err := sse.PatchElements(buf.String(), datastar.WithSelectorID("songs-cards"), datastar.WithModeAppend()); err != nil {
@@ -178,7 +185,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if lib != nil {
-		if err := l.patchGrid(sse, lib.Tracks, view); err != nil {
+		if err := l.patchGrid(sse, lib.Tracks, view, 0); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 			return
 		}
@@ -204,7 +211,7 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 		}
 		l.saveLibrary(src.key, version, tracks)
 		l.warmCoverColors(tracks)
-		if err := l.patchGrid(sse, tracks, view); err != nil {
+		if err := l.patchGrid(sse, tracks, view, 0); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 		}
 		return
@@ -212,12 +219,14 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 
 	// No stored library (new user): stream pages so the first cards show early.
 	// Pages arrive in Spotify order; another sort order is applied at the end.
+	first := view
+	first.Order = SortAdded
 	tracks, version, err := src.fetch(ctx, func(pageStart int, page []spotify.Track) error {
 		if pageStart == 0 {
 			slog.Info("grid first page sent", "after", time.Since(start))
-			return l.patchGrid(sse, page, gridView{Order: SortAdded, ShowUnplayable: view.ShowUnplayable})
+			return l.patchGrid(sse, page, first, src.total)
 		}
-		return l.appendCards(sse, page, view)
+		return l.appendCards(sse, page, view, src.total)
 	})
 	if err != nil {
 		gridFailed(sse, err)
@@ -225,8 +234,9 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 	}
 	// No page was sent (no liked songs): replace the loading text.
 	// Another sort order: replace the streamed grid with the sorted one.
-	if len(tracks) == 0 || view.Order != SortAdded {
-		if err := l.patchGrid(sse, tracks, view); err != nil {
+	// A small list: now the exact number of tiles is known, so size them again.
+	if len(tracks) == 0 || view.Order != SortAdded || !view.fillsScreen(len(view.filter(tracks))) {
+		if err := l.patchGrid(sse, tracks, view, 0); err != nil {
 			slog.Error("sse patch error", slog.Any("error", err))
 		}
 	}
@@ -238,9 +248,13 @@ func (l *Library) Grid(w http.ResponseWriter, r *http.Request) {
 // trackSource is one track list: the liked songs or one playlist.
 type trackSource struct {
 	key     string // store key
+	total   int    // number of tracks before the fetch; unknownTotal if not known
 	version func(ctx context.Context) (spotify.Version, error)
 	fetch   func(ctx context.Context, onPage func(int, []spotify.Track) error) ([]spotify.Track, spotify.Version, error)
 }
+
+// unknownTotal: the list is taken as large (small tiles) until all pages are in.
+const unknownTotal = math.MaxInt32
 
 // likedSongs is the $playlist value of the Liked Songs card ("" is the same).
 const likedSongs = "liked"
@@ -251,15 +265,18 @@ func (l *Library) sourceFor(ctx context.Context, accessToken, userID, playlistID
 	if playlistID == "" || playlistID == likedSongs {
 		return trackSource{
 			key:     userID,
+			total:   unknownTotal,
 			version: func(ctx context.Context) (spotify.Version, error) { return spotify.FetchVersion(ctx, accessToken) },
 			fetch: func(ctx context.Context, onPage func(int, []spotify.Track) error) ([]spotify.Track, spotify.Version, error) {
 				return spotify.FetchLikedTracks(ctx, accessToken, onPage)
 			},
 		}, nil
 	}
-	if _, ok, err := l.userPlaylist(ctx, accessToken, userID, playlistID); err != nil {
+	playlist, ok, err := l.userPlaylist(ctx, accessToken, userID, playlistID)
+	if err != nil {
 		return trackSource{}, err
-	} else if !ok {
+	}
+	if !ok {
 		return trackSource{}, fmt.Errorf("playlist %q is not in the user's list", playlistID)
 	}
 	version := func(ctx context.Context) (spotify.Version, error) {
@@ -268,6 +285,7 @@ func (l *Library) sourceFor(ctx context.Context, accessToken, userID, playlistID
 	}
 	return trackSource{
 		key:     trackstore.PlaylistKey(userID, playlistID),
+		total:   playlist.Total,
 		version: version,
 		// The snapshot first: if the playlist changes during the fetch, the
 		// stored snapshot is the older one, and the next check fetches again.

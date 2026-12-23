@@ -2,7 +2,14 @@
   Two templates in this file:
     grid.html  the full grid. Outer morph into #songs-grid (same id as the placeholder).
     cards      only cards. Appended to #songs-cards while later pages still load.
-  Data for both: {Tracks []Track}.
+  Data for both: {Tracks []Track, Sharp bool}; the grid also gets Tiles, the size of
+  the whole list (more than Tracks while later pages still load).
+
+  Layout ($_fit), chosen by the first part of the grid effect from data-tiles and the window:
+    wall   64 px tiles fill the first screen: the normal grid.
+    fill   fewer tiles: they grow until they just fit the screen (at most 200 px).
+    shelf  200 px tiles do not fill it: a centered block, with the logo as a heading above.
+  It is written to the parent (main): a morph of #songs-grid would remove it.
 
   Constant number of bindings (roadmap Phase 2.1): the cards are static HTML with
   no buttons. The controls exist once:
@@ -30,12 +37,13 @@
 <div class="song-card{{ if .Unplayable }} is-unplayable{{ end }}{{ if index $.Background .ID }} is-mosaic-background{{ end }}" id="{{ .ID }}" title="{{ .Name }}&#10;{{ .Artist }}{{ if .Unplayable }}&#10;Not available ({{ .Restriction }}){{ end }}">
     {{/* Image straight from the Spotify CDN. The background is the average cover
          color (computed on the server), visible until the image paints. */}}
-    <img src="{{ .AlbumImage }}" alt="{{ .Name }}" width="64" height="64" loading="lazy" class="album-art"{{ with covercolor .AlbumImage }} style="background-color: {{ . }}"{{ end }} />
+    <img src="{{ if and $.Sharp .Cover }}{{ .Cover }}{{ else }}{{ .AlbumImage }}{{ end }}" alt="{{ .Name }}" width="64" height="64" loading="lazy" class="album-art"{{ with covercolor .AlbumImage }} style="background-color: {{ . }}"{{ end }} />
 </div>
 {{ end }}{{ end }}
 <div
     id="songs-grid"
     class="full-grid"
+    data-tiles="{{ .Tiles }}"
     data-on:click="
         return (() => {
             const a = evt.target.closest('[data-action]')?.dataset.action;
@@ -57,7 +65,39 @@
     "
     data-effect="
         return (() => {
-            const [cur, paused, loading, expanded, cover] = [$currentTrack, $isPaused, $_loadingTrack, $_expanded, $_cover, $_layout];
+            const [cur, paused, loading, expanded, cover] = [$currentTrack, $isPaused, $_loadingTrack, $_expanded, $_cover];
+            // Tile size and layout, only when the list or the window changed ($_layout),
+            // not on each track change. Before the reads below: they need the new layout.
+            const layout = $_layout;
+            if (el.fitFor !== layout) {
+                el.fitFor = layout;
+                const main = el.parentElement, n = +el.dataset.tiles;
+                const vw = window.innerWidth, vh = window.innerHeight, MAX = 200, GAP = 16;
+                const maxCols = Math.max(3, Math.floor(vw / 64));
+                const maxRows = Math.max(3, Math.floor(vh / (vw / maxCols)));
+                let fit = 'wall', logoY = 0;
+                if (n && n < maxCols * maxRows) {
+                    // The fewest columns (= biggest tiles) whose rows still fit the height.
+                    let c = 1;
+                    while (c < maxCols && Math.ceil(n / c) * vw / c > vh) c++;
+                    fit = vw / c <= MAX ? 'fill' : 'shelf';
+                    main.style.setProperty('--cols', c);
+                    if (fit === 'shelf') {
+                        // The logo scales like its CSS font size; its box is about 2.3 of it.
+                        const logo = 2.3 * Math.min(128, Math.max(48, vw / 10));
+                        const height = s => Math.ceil(n / Math.max(1, Math.floor((vw - GAP) / (s + GAP)))) * (s + GAP);
+                        let s = MAX;
+                        while (s > 64 && logo + height(s) > vh - GAP) s -= 4;
+                        const top = Math.max(0, (vh - logo - height(s)) / 2);
+                        logoY = Math.round(top + logo / 2 - vh / 2);
+                        main.style.setProperty('--tile', s + 'px');
+                        main.style.setProperty('--shelf-top', Math.round(top + logo) + 'px');
+                    }
+                }
+                main.dataset.fit = fit;
+                $_fit = fit;
+                $_logoY = logoY;
+            }
             const card = document.getElementById(cur);
             const quad = document.getElementById('np-quad');
             const panel = document.getElementById('np-panel');
@@ -65,6 +105,7 @@
             // forces the browser to lay out the whole grid again. Tiles stretch to fill
             // the width, so the size is read, not assumed (about 64 to 70 px).
             const x = card ? card.offsetLeft : 0, y = card ? card.offsetTop : 0, w = card ? card.offsetWidth : 64;
+            const gridW = el.clientWidth, gridH = el.clientHeight;
 
             el.querySelectorAll('.is-playing, .is-loading').forEach(e => e.classList.remove('is-playing', 'is-loading'));
             document.getElementById(loading)?.classList.add('is-loading');
@@ -79,10 +120,12 @@
                 quad.hidden = false;
                 return;
             }
-            // Panel above the grid: 3x3 tiles, centered on the card, clamped at the edges.
+            // Panel above the grid: 3x3 tiles (big tiles: at most 300 px, the size of the
+            // cover), centered on the card, clamped at the edges.
             quad.hidden = true;
-            const size = 3 * w;
-            const px = Math.max(0, Math.min(x - w, el.clientWidth - size)), py = Math.max(0, y - w);
+            const size = Math.max(w, Math.min(3 * w, 300));
+            const px = Math.max(0, Math.min(x + (w - size) / 2, gridW - size));
+            const py = Math.max(0, Math.min(y + (w - size) / 2, gridH - size));
             panel.style.translate = px + 'px ' + py + 'px';
             panel.style.width = panel.style.height = size + 'px';
             panel.hidden = false;

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jendahorak/bangerid/internal/spotify"
@@ -14,6 +15,10 @@ import (
 
 // entryPlaylistCount is how many playlists the entry screen shows around the logo.
 const entryPlaylistCount = 5
+
+// preloadMaxTracks limits the preload on the entry screen to small playlists.
+// They show 300 px covers (about 20 KB each). A larger one streams fast enough.
+const preloadMaxTracks = 60
 
 // topTracksMaxAge: the most played list changes slowly. One request per hour.
 const topTracksMaxAge = time.Hour
@@ -104,6 +109,64 @@ func (l *Library) Entry(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := sse.PatchElements(emptyGridHTML, datastar.WithModeReplace()); err != nil {
 		slog.Error("sse patch error", slog.Any("error", err))
+		return
+	}
+	// Last: the screen is complete, the preload only uses the waiting time.
+	l.preloadSmall(ctx, sse, accessToken, userID, data.Playlists)
+}
+
+// preloadSmall stores the small playlists of the entry screen and lets the
+// browser load their covers. The playlist list already has each snapshot, so an
+// unchanged playlist costs no Spotify request. Errors are not fatal: the grid
+// then loads the playlist itself.
+func (l *Library) preloadSmall(ctx context.Context, sse *datastar.ServerSentEventGenerator, accessToken, userID string, playlists []spotify.Playlist) {
+	var covers []string
+	for _, p := range playlists {
+		if p.Total > preloadMaxTracks {
+			continue
+		}
+		src, err := l.sourceFor(ctx, accessToken, userID, p.ID)
+		if err != nil {
+			slog.Warn("preload failed", "playlist", p.ID, slog.Any("error", err))
+			continue
+		}
+		lib, err := l.Store.Get(src.key)
+		if err != nil {
+			slog.Warn("stored library unreadable, fetching again", slog.Any("error", err))
+			lib = nil
+		}
+		var tracks []spotify.Track
+		if lib != nil && lib.Version.Snapshot == p.Snapshot && !lib.NeedsRefresh(time.Now()) {
+			tracks = lib.Tracks
+		} else {
+			var version spotify.Version
+			tracks, version, err = src.fetch(ctx, nil)
+			if ctx.Err() != nil {
+				return // the user left the entry screen
+			}
+			if err != nil {
+				slog.Warn("preload failed", "playlist", p.ID, slog.Any("error", err))
+				continue
+			}
+			l.saveLibrary(src.key, version, tracks)
+		}
+		for _, t := range tracks {
+			if !t.Unplayable && t.Cover != "" {
+				covers = append(covers, t.Cover)
+			}
+		}
+	}
+	if len(covers) == 0 {
+		return
+	}
+	slices.Sort(covers)
+	var buf bytes.Buffer
+	if err := l.EntryTemplate.ExecuteTemplate(&buf, "preload", slices.Compact(covers)); err != nil {
+		slog.Error("render preload", slog.Any("error", err))
+		return
+	}
+	if err := sse.PatchElements(buf.String()); err != nil {
+		slog.Warn("sse patch error", slog.Any("error", err))
 	}
 }
 

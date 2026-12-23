@@ -27,7 +27,8 @@ import (
 //
 //	1: Unplayable and Restriction (is_playable from the API)
 //	2: DurationMs (the playlist preview starts at 30%)
-const CurrentSchema = 2
+//	3: Cover (300 px, for small playlists)
+const CurrentSchema = 3
 
 // PlaylistKey is the store key of one playlist of one user. Liked songs use
 // the plain user ID. Both parts come from Spotify; Get and Put check the characters.

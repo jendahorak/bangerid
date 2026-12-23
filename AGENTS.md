@@ -95,6 +95,7 @@ Primary goal: speed. Every change must keep or improve load time and playback la
 - Show stored data first. Check for changes with one small request (`limit=1`). Fetch the full library only when the version changed or no library exists.
 - Liked songs are stored for each user in `internal/trackstore`. Never take the user ID from the client.
 - Images: smallest size (64x64), `loading="lazy"`, fixed width and height.
+- Exception: a small playlist has big tiles (up to 200 px) and uses the 300 px covers (`needsSharpCovers`). The entry screen preloads them for playlists of up to 60 tracks, after the screen is sent. The layouts (wall, fill, shelf) are described in `web/templates/grid.html`.
 - Static and proxied files: long `Cache-Control` with `immutable`.
 - Measure before and after a performance change. Record results in the roadmap.
 

@@ -27,6 +27,19 @@ type gridView struct {
 	ShowUnplayable bool // false (default): tracks not available in the user's market are hidden
 }
 
+// fillsScreen reports whether n tiles of the normal size (64 px) fill the first
+// screen. If not, the page makes the tiles bigger (grid.html effect, same rule).
+func (v gridView) fillsScreen(n int) bool {
+	return n >= clampSide(v.Cols)*clampSide(v.Rows)
+}
+
+// needsSharpCovers reports whether n tiles grow to about 90 px or more: then the
+// 64 px covers look blurry. Between that and a full screen the tiles grow only a
+// little, and 300 px covers would cost several MB for no visible gain.
+func (v gridView) needsSharpCovers(n int) bool {
+	return 2*n < clampSide(v.Cols)*clampSide(v.Rows)
+}
+
 // filter drops unplayable tracks unless the view shows them. It returns a new
 // slice only when it drops something.
 func (v gridView) filter(tracks []spotify.Track) []spotify.Track {
@@ -108,6 +121,16 @@ func setViewCookies(w http.ResponseWriter, v gridView) {
 // places them by color around the screen center, the others are sorts.
 // background is set only by the word order: IDs of tiles the template dims.
 func (v gridView) arrange(tracks []spotify.Track, colors *covercolors.Store) (out []spotify.Track, background map[string]bool) {
+	// A shape needs a full screen of small tiles. A small playlist gets the
+	// nearest normal order; the menu hides the shapes for it.
+	if !v.fillsScreen(len(tracks)) {
+		switch v.Order {
+		case SortWord:
+			v.Order = SortAdded
+		case SortRings, SortWheel:
+			v.Order = SortColor
+		}
+	}
 	switch v.Order {
 	case SortWord:
 		return wordTracks(tracks, v.Cols, v.Rows, colors)

@@ -17,6 +17,9 @@
     {{- if .Image }}<img src="{{ .Image }}" alt="{{ .Name }}" width="96" height="96" />{{ else if eq .ID "liked" }}<svg><use href="#icon-heart" /></svg>{{ end -}}
 </button>
 {{ end }}
+{{/* Covers of the small playlists, loaded while the user chooses, so their big tiles
+     show at once. Hidden images at low priority: they do not slow down the page. */}}
+{{ define "preload" }}<div id="cover-preload" hidden>{{ range . }}<img src="{{ . }}" alt="" fetchpriority="low" />{{ end }}</div>{{ end }}
 <div
     id="entry-screen"
     class="entry-screen"
@@ -76,6 +79,7 @@
         })()
     "
 >
+    {{ template "preload" }}
     <div class="entry-row">
         {{ template "card" .Liked }}
         {{ range .Playlists }}{{ template "card" . }}{{ end }}

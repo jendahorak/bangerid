@@ -107,3 +107,20 @@ func TestViewFilter(t *testing.T) {
 		t.Fatal("filter changed the input slice")
 	}
 }
+
+func TestShapesNeedAFullScreen(t *testing.T) {
+	colors := covercolors.New(t.TempDir() + "/colors.json")
+	tracks := []spotify.Track{{ID: "b", Name: "b"}, {ID: "a", Name: "a"}}
+	small := gridView{Order: SortWord, Cols: 19, Rows: 12}
+	if small.fillsScreen(227) || !small.fillsScreen(228) {
+		t.Error("a 19x12 screen is full from 228 tiles")
+	}
+	if !small.needsSharpCovers(62) || small.needsSharpCovers(200) || small.needsSharpCovers(unknownTotal) {
+		t.Error("sharp covers only for clearly bigger tiles")
+	}
+	// Too few tiles for the word: the normal order, nothing dimmed.
+	out, background := small.arrange(tracks, colors)
+	if len(out) != 2 || out[0].ID != "b" || background != nil {
+		t.Errorf("got %v, background %v; want the added order", out, background)
+	}
+}

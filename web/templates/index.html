@@ -44,6 +44,8 @@
          entryPlaylist expanded card on the entry screen ('' = none); its preview plays
          _layout       local only: changes on window resize and after each grid patch,
                        so the grid effect places the overlays again
+         _fit          local only: layout of the open grid: wall, fill or shelf (see grid.html)
+         _logoY        local only: how far the logo moves (px) to be the heading of a shelf
          app.js dispatches player-ready and player-state window events. The listeners
          below copy their data into signals. The SDK code does not need to know Datastar.
 
@@ -52,7 +54,7 @@
          Esc = close the menu, then the panel. The keys click the quadrant buttons,
          so the play logic exists in one place. Ignored in form fields. -->
     <body
-        data-signals="{deviceId: '', playTrack: '', playlist: '', entryPlaylist: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}, _loggedIn: {{ .LoggedIn }}, _musicMuted: localStorage.getItem('musicMuted') === '1'}"
+        data-signals="{deviceId: '', playTrack: '', playlist: '', entryPlaylist: '', sort: '{{ .Sort }}', showUnplayable: {{ .ShowUnplayable }}, cols: 0, rows: 0, currentTrack: '', isPaused: true, _loadingTrack: '', _expanded: false, _layout: 0, _fit: 'wall', _logoY: 0, _cover: '', _menu: false, _dimUnplayable: {{ .DimUnplayable }}, _loggedIn: {{ .LoggedIn }}, _musicMuted: localStorage.getItem('musicMuted') === '1'}"
         data-on:player-ready__window="$deviceId = evt.detail.deviceId"
         data-on:player-state__window="$currentTrack = evt.detail.uri; $isPaused = evt.detail.paused; $_cover = evt.detail.cover; $_loadingTrack = ''; $playlist === '' && $entryPlaylist === '' && !evt.detail.paused && window.spotifyPlayer?.pause()"
         data-class:no-dim-unplayable="!$_dimUnplayable"
@@ -103,8 +105,9 @@
             <symbol id="icon-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l16 0" /><path d="M4 12l16 0" /><path d="M4 18l16 0" /></symbol>
         </svg>
 
-        <!-- Logo on the canvas behind the grid. The tiles load on top and cover it. -->
-        <div class="backdrop-logo" aria-hidden="true">Bangrid</div>
+        <!-- Logo on the canvas behind the grid. The tiles load on top and cover it. With a
+             small playlist it moves up as a heading (shelf) or fades out (fill). -->
+        <div class="backdrop-logo" data-class:is-hidden="$playlist !== '' && $_fit === 'fill'" data-style:translate="$playlist === '' ? '0 0' : '0 ' + $_logoY + 'px'" aria-hidden="true">Bangrid</div>
 
         <!-- Lounge loop on the login and entry screens (CC BY 3.0, credit below and in
              the menu). Streamed on play. It fades out for a card preview and with the
@@ -139,13 +142,14 @@
                 <div data-show="$playlist !== ''" style="display: none">
                 <button class="menu-item" data-on:click="$_menu = false; $_expanded = false; $playlist = ''; window.bangeridAudio.previewStop(); window.bangeridAudio.startLounge(); @get('/playlists')">Playlists</button>
                 <div class="menu-label menu-section">Sort</div>
+                <!-- The shape orders need a full screen of small tiles: hidden for small playlists. -->
                 <button class="menu-item" data-class:is-active="$sort === 'added'" data-on:click="$sort = 'added'; @get('/grid')">Recently added</button>
                 <button class="menu-item" data-class:is-active="$sort === 'artist'" data-on:click="$sort = 'artist'; @get('/grid')">Artist</button>
                 <button class="menu-item" data-class:is-active="$sort === 'name'" data-on:click="$sort = 'name'; @get('/grid')">Title</button>
                 <button class="menu-item" data-class:is-active="$sort === 'color'" data-on:click="$sort = 'color'; @get('/grid')">Color</button>
-                <button class="menu-item" data-class:is-active="$sort === 'rings'" data-on:click="$sort = 'rings'; @get('/grid')">Color rings</button>
-                <button class="menu-item" data-class:is-active="$sort === 'wheel'" data-on:click="$sort = 'wheel'; @get('/grid')">Color wheel</button>
-                <button class="menu-item" data-class:is-active="$sort === 'word'" data-on:click="$sort = 'word'; @get('/grid')">Barborka</button>
+                <button class="menu-item" data-show="$_fit === 'wall'" data-class:is-active="$sort === 'rings'" data-on:click="$sort = 'rings'; @get('/grid')">Color rings</button>
+                <button class="menu-item" data-show="$_fit === 'wall'" data-class:is-active="$sort === 'wheel'" data-on:click="$sort = 'wheel'; @get('/grid')">Color wheel</button>
+                <button class="menu-item" data-show="$_fit === 'wall'" data-class:is-active="$sort === 'word'" data-on:click="$sort = 'word'; @get('/grid')">Barborka</button>
                 <div class="menu-label menu-section">Show</div>
                 <button class="menu-item" data-class:is-active="$showUnplayable" data-on:click="$showUnplayable = !$showUnplayable; @get('/grid')">Unavailable tracks</button>
                 <!-- Sub-option of "Unavailable tracks": shown only while that is on. -->

@@ -30,7 +30,8 @@ type Track struct {
 	ID         string
 	Name       string
 	Artist     string
-	AlbumImage string
+	AlbumImage string // 64 px cover, for the wall of small tiles
+	Cover      string // about 300 px cover, for the big tiles of a small playlist
 	// Unplayable is true when Spotify reports is_playable=false for the user's
 	// market (market=from_token). Named as the negative, so a library stored
 	// before this field existed reads as playable.
@@ -293,6 +294,13 @@ func toTracks(page *SavedTracksResponse) []Track {
 			if img.Height == 64 && img.Width == 64 {
 				track.AlbumImage = img.URL
 				break
+			}
+		}
+		// Smallest image of at least 300 px (images are ordered largest first).
+		track.Cover = images[0].URL
+		for _, img := range images {
+			if img.Width >= 300 {
+				track.Cover = img.URL
 			}
 		}
 		tracks = append(tracks, track)
