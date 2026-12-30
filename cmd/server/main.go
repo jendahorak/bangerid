@@ -144,11 +144,12 @@ func main() {
 	})
 
 	// Start the server with logging middleware
-	port := ":3000"
-	slog.Info("server starting", slog.String("url", "http://127.0.0.1"+port))
+	// 127.0.0.1, not all interfaces: only this computer can connect, not the network.
+	addr := "127.0.0.1:3000"
+	slog.Info("server starting", slog.String("url", "http://"+addr))
 
 	// Wrap all routes with logging middleware
-	if err := http.ListenAndServe(port, loggingMiddleware(http.DefaultServeMux)); err != nil {
+	if err := http.ListenAndServe(addr, loggingMiddleware(http.DefaultServeMux)); err != nil {
 		slog.Error("server failed", slog.Any("error", err))
 		os.Exit(1)
 	}
