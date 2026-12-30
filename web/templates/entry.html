@@ -48,7 +48,7 @@
             if (!card) { if ($entryPlaylist) collapse(); return; }
             if (card.dataset.playlist === $entryPlaylist) return collapse();
             $entryPlaylist = card.dataset.playlist;
-            // The loop fades out in app.js, when the preview really plays.
+            // The loop fades out first; the preview becomes audible after it (app.js).
             window.bangeridAudio.previewStart(() => @post('/preview'));
         })()
     "

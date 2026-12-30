@@ -229,18 +229,18 @@ func (l *Library) Preview(w http.ResponseWriter, r *http.Request) {
 	}
 	sse := datastar.NewSSE(w, r)
 	if signals.DeviceID == "" {
-		playFailed(sse, fmt.Errorf("player not ready"))
+		previewFailed(sse, fmt.Errorf("player not ready"))
 		return
 	}
 
 	userID, err := l.userIDFor(ctx, accessToken)
 	if err != nil {
-		playFailed(sse, err)
+		previewFailed(sse, err)
 		return
 	}
 	src, err := l.sourceFor(ctx, accessToken, userID, signals.EntryPlaylist)
 	if err != nil {
-		playFailed(sse, err)
+		previewFailed(sse, err)
 		return
 	}
 	lib, err := l.Store.Get(src.key)
@@ -255,7 +255,7 @@ func (l *Library) Preview(w http.ResponseWriter, r *http.Request) {
 		var version spotify.Version
 		tracks, version, err = src.fetch(ctx, nil)
 		if err != nil {
-			playFailed(sse, err)
+			previewFailed(sse, err)
 			return
 		}
 		l.saveLibrary(src.key, version, tracks)
@@ -264,11 +264,21 @@ func (l *Library) Preview(w http.ResponseWriter, r *http.Request) {
 
 	track, ok := previewTrack(tracks, l.topTrackIDs(ctx, accessToken, userID))
 	if !ok {
-		playFailed(sse, fmt.Errorf("no playable track in %q", signals.EntryPlaylist))
+		previewFailed(sse, fmt.Errorf("no playable track in %q", signals.EntryPlaylist))
 		return
 	}
 	slog.Info("starting preview", "playlist", signals.EntryPlaylist, "track", track.ID)
 	if err := spotify.PlayTrack(ctx, accessToken, signals.DeviceID, track.ID, track.DurationMs*3/10); err != nil {
-		playFailed(sse, err)
+		previewFailed(sse, err)
+	}
+}
+
+// previewFailed is playFailed for a preview: the page also brings the lounge
+// loop back, because it stopped the loop before it asked for the preview.
+func previewFailed(sse *datastar.ServerSentEventGenerator, err error) {
+	slog.Error("preview failed", slog.Any("error", err))
+	playFailed(sse, err)
+	if err := sse.ExecuteScript("window.bangeridAudio.previewFailed()"); err != nil {
+		slog.Error("sse script error", slog.Any("error", err))
 	}
 }

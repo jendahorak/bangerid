@@ -22,6 +22,10 @@ window.bangeridAudio = (() => {
   const LOUNGE_START = 243.8;
   const lounge = () => document.getElementById("lounge-audio");
   let loungeWanted = false; // false after a fade-out: a late play() must not fade in
+  let fadeOutEnds = 0; // when the running fade-out ends; 0 = none runs
+  let onSilent = null; // called once when the loop is silent (see unmutePlayer)
+  let loungeReturns = false; // the loop comes back if the requested preview fails
+  let previewTimer;
 
   // fadeVolume moves the volume of an <audio> element to `to` over `ms`, then
   // calls done. A timer, not requestAnimationFrame: rAF stops in background
@@ -42,20 +46,58 @@ window.bangeridAudio = (() => {
     }, 50);
   }
 
+  // playLounge starts the loop if it is wanted and Spotify is silent. Spotify audio
+  // must never overlap other audio (Spotify Developer Policy III.7).
+  function playLounge() {
+    const audio = lounge();
+    if (!audio || !loungeWanted || playerPlaying) return;
+    fadeOutEnds = 0;
+    onSilent = null;
+    const fadeIn = () => fadeVolume(audio, LOUNGE_VOLUME, 2500);
+    if (!audio.paused) return fadeIn();
+    audio.volume = 0;
+    audio.currentTime = LOUNGE_START;
+    // play() resolves when sound really starts, so loading does not eat the fade.
+    // Not wanted any more by then: stop it, do not leave it running silently.
+    audio.play().then(() => (loungeWanted ? fadeIn() : audio.pause())).catch(() => {});
+  }
+
+  // fadeOutLounge fades the loop out over ms, stops it, then calls done. A second
+  // call during the fade can make it end earlier, never later.
+  function fadeOutLounge(ms, done) {
+    loungeWanted = false;
+    if (done) onSilent = done;
+    const audio = lounge();
+    const finish = () => {
+      audio?.pause();
+      fadeOutEnds = 0;
+      const next = onSilent;
+      onSilent = null;
+      next?.();
+    };
+    if (!audio || audio.paused || ms <= 0) {
+      clearInterval(fadeTimer);
+      return finish();
+    }
+    const now = performance.now();
+    if (fadeOutEnds) ms = Math.max(1, Math.min(ms, fadeOutEnds - now));
+    fadeOutEnds = now + ms;
+    fadeVolume(audio, 0, ms, finish);
+  }
+
+  // unmutePlayer fades the Spotify player in, but only after the loop is silent.
+  function unmutePlayer(to, ms) {
+    fadeOutLounge(200, () => fadePlayer(to, ms));
+  }
+
   return {
     // startLounge plays the lounge loop from its calm section and fades it in.
     // Already playing (or fading out): it fades back up from the current volume.
+    // While Spotify still plays, it waits: previewStop starts it after the pause.
     // Safe to call often. Without a user gesture yet, play() fails silently.
     startLounge() {
-      const audio = lounge();
-      if (!audio) return;
       loungeWanted = true;
-      const fadeIn = () => loungeWanted && fadeVolume(audio, LOUNGE_VOLUME, 2500);
-      if (!audio.paused) return fadeIn();
-      audio.volume = 0;
-      audio.currentTime = LOUNGE_START;
-      // play() resolves when sound really starts, so loading does not eat the fade.
-      audio.play().then(fadeIn).catch(() => {});
+      playLounge();
     },
 
     // login opens the Spotify login in a popup, so this page keeps playing.
@@ -75,37 +117,70 @@ window.bangeridAudio = (() => {
     // fadeOutWith fades the loop out over ms (the length of the grid flip), then
     // stops it. The stream-in effect calls it when the first tiles flip in.
     fadeOutWith(ms) {
-      loungeWanted = false;
-      const audio = lounge();
-      if (!audio || audio.paused) return;
-      fadeVolume(audio, 0, ms, () => audio.pause());
+      fadeOutLounge(ms);
     },
 
-    // previewStart prepares the player, then calls request() (which posts /preview).
-    // A preview that plays now (switch between cards) fades out and pauses first,
-    // so the next "playing" event is the new song. The fade-in and the fade-out of
-    // the lounge loop wait for that event (player_state_changed): no silent gap,
-    // and the loop plays on if the preview fails.
+    // previewStart fades the loop out and calls request() (which posts /preview)
+    // at the same time: the fade fills the wait for Spotify. A preview that plays
+    // now (switch between cards) fades out and pauses first, so the next "playing"
+    // event is the new song. The player stays muted until the loop is silent.
     // A newer start, stop or open cancels the request.
     previewStart(request) {
       const id = ++previewId;
       previewPending = false;
       previewTarget = PREVIEW_VOLUME;
+      loungeReturns = true;
+      clearTimeout(previewTimer);
+      fadeOutLounge(400);
       const wasPlaying = playerPlaying;
       fadePlayer(0, wasPlaying ? 500 : 0, async () => {
         if (wasPlaying) await window.spotifyPlayer?.pause().catch(() => {});
         if (id !== previewId) return;
         previewPending = true;
+        // No sound and no error after 10 s: the loop comes back. A preview that
+        // still starts later silences it again.
+        previewTimer = setTimeout(() => previewPending && this.startLounge(), 10000);
         request();
       });
     },
 
-    // previewStop fades the Spotify player out, then pauses it. The volume stays
-    // 0: a preview that still arrives late is silent, and the next one fades in.
-    previewStop() {
-      previewId++;
+    // playerPlays: the SDK reports sound. The requested preview (still muted) fades
+    // in when the loop is silent. Any other song (a click on a tile) is audible at
+    // once, so the loop, if it still fades out with the grid flip, is cut.
+    playerPlays() {
+      if (previewPending) {
+        previewPending = false;
+        loungeReturns = false;
+        clearTimeout(previewTimer);
+        unmutePlayer(previewTarget, 1500);
+      } else if (playerVolume > 0) {
+        fadeOutLounge(0);
+      }
+    },
+
+    // previewFailed is called by the server (/preview): the loop comes back.
+    previewFailed() {
+      if (!loungeReturns) return;
+      loungeReturns = false;
       previewPending = false;
-      fadePlayer(0, 1000, () => window.spotifyPlayer?.pause());
+      clearTimeout(previewTimer);
+      this.startLounge();
+    },
+
+    // previewStop fades the Spotify player out and pauses it, then starts the loop
+    // if startLounge was called meanwhile. The volume stays 0: a preview that still
+    // arrives late is silent, and the next one fades in.
+    previewStop() {
+      const id = ++previewId;
+      previewPending = false;
+      loungeReturns = false;
+      clearTimeout(previewTimer);
+      fadePlayer(0, playerPlaying ? 1000 : 0, async () => {
+        await window.spotifyPlayer?.pause().catch(() => {});
+        if (id !== previewId) return;
+        playerPlaying = false;
+        playLounge();
+      });
     },
 
     // previewOpen: the grid opens and the preview plays on. It rises to the normal
@@ -113,7 +188,9 @@ window.bangeridAudio = (() => {
     previewOpen() {
       previewId++;
       previewTarget = PLAYER_VOLUME;
-      if (!previewPending) fadePlayer(PLAYER_VOLUME, 2000);
+      loungeReturns = false;
+      clearTimeout(previewTimer);
+      if (!previewPending) unmutePlayer(PLAYER_VOLUME, 2000);
     },
   };
 })();
@@ -225,13 +302,8 @@ function startPlayer() {
 
     playerPlaying = !state.paused;
 
-    // The requested preview plays now (muted by previewStart): crossfade from the
-    // lounge loop. Not while loading: the fade would run before there is sound.
-    if (previewPending && !state.paused && !state.loading) {
-      previewPending = false;
-      fadePlayer(previewTarget, 2500);
-      window.bangeridAudio.fadeOutWith(2000);
-    }
+    // Not while loading: a fade-in would run before there is sound.
+    if (!state.paused && !state.loading) window.bangeridAudio.playerPlays();
 
     const currentTrack = state.track_window.current_track;
 
